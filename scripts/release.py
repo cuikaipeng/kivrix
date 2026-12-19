@@ -170,8 +170,13 @@ def verify_archive_licenses(tar, prefix):
     require(actual == expected, "Archive is missing or has changed third-party notices")
 
 
+def package_slug(name):
+    return re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-") or "app"
+
+
 def verify_package(cfg, target, directory, languages, signed):
     name, version = cfg["name"], cfg["version"]
+    slug = package_slug(name)
     goos, arch = target.split("/")
     if goos == "darwin":
         app = directory / (name + ".app")
@@ -184,7 +189,7 @@ def verify_package(cfg, target, directory, languages, signed):
         arches = subprocess.check_output(["lipo", "-archs", str(binary)], text=True).split()
         require(set(arches) == {"arm64", "x86_64"}, "The macOS app must be universal")
         run("codesign", "--verify", "--deep", "--strict", str(app))
-        dmg = directory / f"{name} {version}.dmg"
+        dmg = directory / (f"{slug}-{version}.dmg" if arch == "universal" else f"{slug}-{version}-{arch}.dmg")
         run("hdiutil", "verify", str(dmg), stdout=subprocess.DEVNULL)
         if signed:
             run("xcrun", "stapler", "validate", str(dmg))
@@ -196,7 +201,7 @@ def verify_package(cfg, target, directory, languages, signed):
         pe = struct.unpack_from("<I", data, 0x3C)[0]
         require(data[pe:pe + 4] == b"PE\0\0" and struct.unpack_from("<H", data, pe + 4)[0] == 0x8664,
                 "Expected a Windows amd64 executable")
-        setup = directory / f"{name} Setup {version} {arch}.exe"
+        setup = directory / f"{slug}-setup-{version}-{arch}.exe"
         require(setup.is_file() and setup.stat().st_size > 0, "Missing NSIS installer")
         require(licenses.files_in(directory / "licenses") == licenses.bundled_files(),
                 "Missing or changed bundled notices")

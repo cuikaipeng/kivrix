@@ -158,6 +158,52 @@ class ReleaseTests(unittest.TestCase):
         self.assertTrue((dest / "cmd/kivrix/main.go").is_file())
         self.assertFalse((dest / "kivrix").exists())
 
+    def test_verify_package_matches_mygo_v011_installer_names(self):
+        notices = {"THIRD_PARTY_NOTICES.md": b"notices"}
+
+        mac_dir = self.root / "darwin-universal"
+        app = mac_dir / "Kivrix.app"
+        (app / "Contents/MacOS").mkdir(parents=True)
+        (app / "Contents/Resources/licenses").mkdir(parents=True)
+        (app / "Contents/Info.plist").write_bytes(release.plistlib.dumps({
+            "CFBundleShortVersionString": "0.2.0",
+            "CFBundleLocalizations": ["en", "zh-Hans"],
+        }))
+        (app / "Contents/MacOS/Kivrix").write_bytes(b"binary")
+        dmg = mac_dir / "kivrix-0.2.0.dmg"
+        dmg.write_bytes(b"dmg")
+        with (
+            patch.object(release.licenses, "bundled_files", return_value=notices),
+            patch.object(release.licenses, "files_in", return_value=notices),
+            patch.object(release.subprocess, "check_output", return_value="x86_64 arm64\n"),
+            patch.object(release, "run") as run_mock,
+        ):
+            self.assertEqual(
+                release.verify_package(self.cfg, "darwin/universal", mac_dir, ["en", "zh-Hans"], False),
+                [dmg],
+            )
+            self.assertEqual(run_mock.call_args_list[-1].args, ("hdiutil", "verify", str(dmg)))
+
+        win_dir = self.root / "windows-amd64"
+        win_dir.mkdir(parents=True)
+        pe = bytearray(0x80)
+        pe[0x3C:0x40] = release.struct.pack("<I", 0x40)
+        pe[0x40:0x44] = b"PE\0\0"
+        pe[0x44:0x46] = release.struct.pack("<H", 0x8664)
+        (win_dir / "Kivrix.exe").write_bytes(bytes(pe))
+        setup = win_dir / "kivrix-setup-0.2.0-amd64.exe"
+        setup.write_bytes(b"nsis")
+        with (
+            patch.object(release.licenses, "bundled_files", return_value=notices),
+            patch.object(release.licenses, "files_in", return_value=notices),
+            patch.object(release, "run") as run_mock,
+        ):
+            self.assertEqual(
+                release.verify_package(self.cfg, "windows/amd64", win_dir, ["en", "zh-Hans"], False),
+                [setup],
+            )
+            self.assertEqual(run_mock.call_args.kwargs["env"]["VERIFY_SETUP"], str(setup))
+
 
 if __name__ == "__main__":
     unittest.main()
