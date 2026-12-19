@@ -31,15 +31,16 @@ type keyNode struct {
 }
 
 func newKeyTree(delim string) *keyTree {
-	t := &keyTree{delim: delim, byPath: map[string]*keyNode{}}
-	t.root = &keyNode{}
-	t.byPath[""] = t.root
-	return t
+	return &keyTree{
+		delim:  delim,
+		root:   &keyNode{},
+		byPath: map[string]*keyNode{},
+	}
 }
 
 func (t *keyTree) reset() {
 	t.root = &keyNode{}
-	t.byPath = map[string]*keyNode{"": t.root}
+	t.byPath = map[string]*keyNode{}
 	t.count = 0
 	t.bytes = 0
 }
@@ -124,7 +125,13 @@ func (t *keyTree) node(path string) *keyNode { return t.byPath[path] }
 // childPaths returns the sorted child paths of the node at path, the
 // outline's children callback.
 func (t *keyTree) childPaths(path string) []string {
-	n := t.byPath[path]
+	return nodeChildPaths(t.byPath[path])
+}
+
+// rootPaths returns the top-level items.
+func (t *keyTree) rootPaths() []string { return nodeChildPaths(t.root) }
+
+func nodeChildPaths(n *keyNode) []string {
 	if n == nil || len(n.children) == 0 {
 		return nil
 	}
@@ -134,9 +141,6 @@ func (t *keyTree) childPaths(path string) []string {
 	}
 	return paths
 }
-
-// rootPaths returns the top-level items.
-func (t *keyTree) rootPaths() []string { return t.childPaths("") }
 
 func (n *keyNode) find(name string) *keyNode {
 	i := sort.Search(len(n.children), func(i int) bool { return n.children[i].name >= name })

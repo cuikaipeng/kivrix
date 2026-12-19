@@ -2,6 +2,8 @@ package app
 
 import (
 	"context"
+	"errors"
+	"sort"
 	"strings"
 
 	"github.com/egoist/mygo/ui"
@@ -20,6 +22,9 @@ func (s *Store) scanFiltered(ctx context.Context, cursor string, f keyFilter, co
 		typ = "ReJSON-RL"
 	}
 	if f.mode == "Exact" && f.query != "" {
+		if s.client == nil {
+			return nil, "", errNotConnected
+		}
 		actual, err := s.client.Type(ctx, f.query).Result()
 		if err != nil {
 			return nil, "", err
@@ -61,10 +66,19 @@ func (s *session) setKeyView() {
 	if s.keyView == "List" {
 		delim = ""
 	}
-	tree := newKeyTree(delim)
+	keys := make([]string, 0, s.keys.count)
 	for key, n := range s.keys.byPath {
 		if n.isKey {
-			tree.add(key)
+			keys = append(keys, key)
+		}
+	}
+	sort.Strings(keys)
+	tree := newKeyTree(delim)
+	for _, key := range keys {
+		if !tree.add(key) {
+			s.scanIncomplete = true
+			s.setStatusErr(errors.New("loaded key limit reached; narrow the filter and rescan"))
+			break
 		}
 	}
 	s.keys = tree

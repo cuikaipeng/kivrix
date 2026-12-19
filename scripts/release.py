@@ -226,6 +226,26 @@ def verify_package(cfg, target, directory, languages, signed):
     return [deb, archive, installer]
 
 
+def snapshot_ignore(root, output):
+    root_resolved = Path(root).resolve()
+    output_resolved = Path(output).resolve()
+    root_ignored = {".git", "build", ".mygo", ".agents", "mygo-update.key", ".env"}
+    any_ignored = {"__pycache__"}
+
+    def ignore_copy(dirpath, names):
+        current = Path(dirpath).resolve()
+        skip = {name for name in names if name in any_ignored}
+        if current == root_resolved:
+            for name in names:
+                if name in root_ignored or name.startswith(".env."):
+                    skip.add(name)
+        if current == output_resolved.parent and output_resolved.name in names:
+            skip.add(output_resolved.name)
+        return skip
+
+    return ignore_copy
+
+
 def package(args):
     cfg = config()
     require_update_key(cfg)
@@ -238,10 +258,7 @@ def package(args):
     # and signing configuration out of the working tree, including on failure.
     with tempfile.TemporaryDirectory(prefix="kivrix-package-") as work:
         source = Path(work) / "source"
-        ignored = {".git", "build", ".mygo", ".agents", "__pycache__", "mygo-update.key", ".env", ".env.*"}
-        if output.is_relative_to(ROOT):
-            ignored.add(output.relative_to(ROOT).parts[0])
-        shutil.copytree(ROOT, source, ignore=shutil.ignore_patterns(*ignored))
+        shutil.copytree(ROOT, source, ignore=snapshot_ignore(ROOT, output))
         languages = configure_package(cfg, source, targets, args.signed, args.sign)
         original_icon = cfg.get("icon", "")
         for goos in dict.fromkeys(t.split("/")[0] for t in targets):

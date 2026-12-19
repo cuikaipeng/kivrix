@@ -16,7 +16,7 @@ func (a *App) copyOpsText(c *ui.Context, s *session, text, label string) {
 	s.setStatus("Copied %s", msg(label))
 }
 
-func (a *App) saveOpsText(s *session, title, defaultName, content string) {
+func (a *App) saveOpsText(s *session, title, label, defaultName, content string) {
 	if content == "" {
 		s.setStatus("Nothing to save")
 		return
@@ -47,7 +47,7 @@ func (a *App) saveOpsText(s *session, title, defaultName, content string) {
 				s.setStatus("Save canceled")
 				return
 			}
-			s.setStatus("Saved %s", msg(title))
+			s.setStatus("Saved %s", msg(label))
 		})
 	}()
 }

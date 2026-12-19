@@ -21,13 +21,24 @@ buttons, tables and editors. On macOS, the window uses AppKit and the UI
 supports Metal acceleration. Kivrix does not require cgo.
 
 Kivrix's feature design and workflows draw primarily on
-[Tiny RDM](https://github.com/tiny-craft/tiny-rdm). Its overall interface design
-and interactions draw primarily on [kero](https://github.com/egoist/kero),
-with some layout and control code adapted from kero. We thank the authors
-and contributors of both projects. See [Acknowledgements and licensing](#acknowledgements-and-licensing)
-for attribution and license details.
+[Tiny RDM](https://github.com/tiny-craft/tiny-rdm), paired with four
+original native desktop themes (**Obsidian Bench**, **Atelier Paper**,
+**Bento Command**, and **Terminal Grid**), each with dedicated light and dark
+palettes and layout chrome. See
+[Acknowledgements and licensing](#acknowledgements-and-licensing) for
+attribution and license details.
 
-![Kivrix](docs/images/kivrix.png)
+![Kivrix — Obsidian Bench](docs/images/kivrix.png)
+
+## Built-in themes
+
+Kivrix ships with four original native themes — each supporting both Light and Dark modes with dedicated layout chrome (switchable in **Settings → Appearance** or the `Cmd+K` / `Ctrl+K` command palette):
+
+| **Obsidian Bench** (Precision workbench · Activity rail) | **Atelier Paper** (Warm editorial · Right key inspector) |
+| :---: | :---: |
+| ![Obsidian Bench](docs/images/theme-obsidian.png) | ![Atelier Paper](docs/images/theme-atelier.png) |
+| **Bento Command** (Peer Bento panes · Collapsible CLI drawer) | **Terminal Grid** (High-density grid · Shortcut tabs & ops sparkline) |
+| ![Bento Command](docs/images/theme-bento.png) | ![Terminal Grid](docs/images/theme-terminal.png) |
 
 ## Code layout
 
@@ -79,7 +90,7 @@ See the [feature reference](docs/FEATURES.md) and the
 | Component | Role |
 |---|---|
 | [Go 1.27](https://go.dev/) | Language and standard library |
-| [MyGo 0.6.2](https://github.com/egoist/mygo) | Self-rendered UI, native windows, packaging and app runtime |
+| [MyGo 0.11.1](https://github.com/egoist/mygo) | Self-rendered UI, native windows, packaging and app runtime |
 | [go-redis 9](https://github.com/redis/go-redis) | Redis client, Sentinel and Cluster support |
 | [miniredis](https://github.com/alicebob/miniredis) | In-process Redis for tests |
 | [Lucide](https://lucide.dev/) | Interface icons |
@@ -239,9 +250,8 @@ Kivrix is **not affiliated with Redis Ltd., Tiny RDM, or kero**.
 - **[MyGo](https://github.com/egoist/mygo)** — MIT licensed native UI
   framework, Copyright (c) 2026 MyGo contributors.
 - **[kero](https://github.com/egoist/kero)** — MIT licensed, Copyright (c)
-  2026 EGOIST. Kivrix's visual language and some settings/control code
-  are adapted from kero; the MIT notice is retained in
-  [`third_party/licenses/kero.txt`](third_party/licenses/kero.txt).
+  2026 EGOIST. Referenced for early MyGo window-chrome patterns; the MIT
+  notice is retained in [`third_party/licenses/kero.txt`](third_party/licenses/kero.txt).
 - **[Tiny RDM](https://github.com/tiny-craft/tiny-rdm)** — GPL-3.0. Used
   **only as a product/feature and UX reference**. No Tiny RDM source code,
   translations, themes, images or other assets are included. Kivrix is

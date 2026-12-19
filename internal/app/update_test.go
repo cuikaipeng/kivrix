@@ -395,25 +395,25 @@ func TestVersionMatchesConfig(t *testing.T) {
 	}
 }
 
-func TestSettingsAppearanceBackground(t *testing.T) {
+func TestSettingsAppearanceThemes(t *testing.T) {
 	a := newApp()
 	a.prefsPath = filepath.Join(t.TempDir(), "preferences.json")
 	a.prefsOpen = true
 	a.prefsTab = settingsAppearance
 	tt := ui.NewTester(a.settingsView, 820, 620)
-	for _, want := range []string{"Appearance", "Language", "Translucent", "Background", "Petal"} {
+	for _, want := range []string{"Appearance", "Language", "Theme style", "Obsidian Bench", "Atelier Paper", "Bento Command", "Terminal Grid"} {
 		if !tt.HasText(want) {
 			t.Fatalf("missing %q in %q", want, tt.Texts())
 		}
 	}
-	for _, name := range []string{"Meadow", "Tide", "Apricot", "Aurora", "Dune", "Paper"} {
-		if err := tt.Click(name); err != nil {
+	for _, spec := range themeStyles {
+		if err := tt.Click(spec.name); err != nil {
 			t.Fatal(err)
 		}
 		tt.Frame()
 		saved, err := loadPreferences(a.prefsPath)
-		if err != nil || a.prefs.Background != name || saved.Background != name {
-			t.Fatalf("background %q: selected %q, saved %q, error %v", name, a.prefs.Background, saved.Background, err)
+		if err != nil || a.prefs.Style != string(spec.id) || saved.Style != string(spec.id) {
+			t.Fatalf("style %q: selected %q, saved %q, error %v", spec.id, a.prefs.Style, saved.Style, err)
 		}
 	}
 }

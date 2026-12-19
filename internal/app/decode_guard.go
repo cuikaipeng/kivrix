@@ -193,8 +193,14 @@ func checkSerialized(b []byte, kind string) error {
 		}
 		return i, nil
 	}
-	_, err := value(0, 0)
-	return err
+	end, err := value(0, 0)
+	if err != nil {
+		return err
+	}
+	if end != len(b) {
+		return errors.New("trailing bytes after serialized value")
+	}
+	return nil
 }
 
 // Pickle frames and strings carry attacker-controlled allocation sizes. Scan

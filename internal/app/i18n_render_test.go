@@ -98,7 +98,7 @@ func TestChineseAppearanceLabels(t *testing.T) {
 	a.prefsOpen = true
 	a.prefsTab = settingsAppearance
 	tt := ui.NewTester(a.settingsView, 820, 620)
-	for _, want := range []string{"外观", "跟随系统", "浅色", "深色", "简体中文", "背景"} {
+	for _, want := range []string{"外观", "跟随系统", "浅色", "深色", "简体中文", "主题风格", "精密工作台", "瑞士编辑风", "模块仪表舱", "极客矩阵"} {
 		if !tt.HasText(want) {
 			t.Fatalf("appearance missing %q: %q", want, tt.Texts())
 		}

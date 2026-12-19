@@ -80,12 +80,15 @@ func splitList(s string) []string {
 func formatReply(v any) string {
 	b := limitedWriter{max: maxCLIResult}
 	writeReply(&b, v, 0)
-	out := strings.TrimRight(b.buf.String(), "\n")
-	if out == "" {
+	out := b.buf.String()
+	if out == "" && !b.overflow {
 		return "(empty)"
 	}
 	if b.overflow {
-		out += "\n… truncated"
+		if out != "" {
+			out += "\n"
+		}
+		out += "… truncated"
 	}
 	return out
 }
@@ -95,6 +98,7 @@ func writeReply(b *limitedWriter, v any, depth int) {
 		b.overflow = true
 		return
 	}
+	indent := strings.Repeat(" ", depth*3)
 	switch x := v.(type) {
 	case nil:
 		b.WriteString("(nil)")
@@ -124,9 +128,9 @@ func writeReply(b *limitedWriter, v any, depth int) {
 			if i > 0 {
 				b.WriteByte('\n')
 			}
-			b.WriteString(strings.Repeat(" ", depth))
+			b.WriteString(indent)
 			fmt.Fprintf(b, "%d) ", i+1)
-			writeReply(b, item, depth+3)
+			writeReply(b, item, depth+1)
 		}
 	case []string:
 		for i, item := range x {
@@ -136,8 +140,8 @@ func writeReply(b *limitedWriter, v any, depth int) {
 			if i > 0 {
 				b.WriteByte('\n')
 			}
-			fmt.Fprintf(b, "%s%d) ", strings.Repeat(" ", depth), i+1)
-			writeReply(b, item, depth+3)
+			fmt.Fprintf(b, "%s%d) ", indent, i+1)
+			writeReply(b, item, depth+1)
 		}
 	case map[string]string:
 		keys := make([]string, 0, len(x))
@@ -152,30 +156,43 @@ func writeReply(b *limitedWriter, v any, depth int) {
 			if i > 0 {
 				b.WriteByte('\n')
 			}
-			b.WriteString(strings.Repeat(" ", depth))
+			b.WriteString(indent)
 			b.WriteString(k)
 			b.WriteString(" = ")
-			writeReply(b, x[k], depth)
+			writeReply(b, x[k], depth+1)
 		}
 	case map[any]any:
+		i := 0
 		for key, value := range x {
 			if b.overflow {
 				break
 			}
+			if i > 0 {
+				b.WriteByte('\n')
+			}
+			i++
+			b.WriteString(indent)
 			writeReply(b, key, depth+1)
 			b.WriteString(" = ")
 			writeReply(b, value, depth+1)
-			b.WriteByte('\n')
 		}
 	case map[string]any:
-		for key, value := range x {
+		keys := make([]string, 0, len(x))
+		for k := range x {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for i, key := range keys {
 			if b.overflow {
 				break
 			}
+			if i > 0 {
+				b.WriteByte('\n')
+			}
+			b.WriteString(indent)
 			b.WriteString(key)
 			b.WriteString(" = ")
-			writeReply(b, value, depth+1)
-			b.WriteByte('\n')
+			writeReply(b, x[key], depth+1)
 		}
 	default:
 		b.WriteString(fmt.Sprint(x))

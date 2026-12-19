@@ -3,10 +3,12 @@ package app
 // Connection groups and duplication.
 
 import (
+	"errors"
 	"slices"
 	"sort"
 	"strings"
 
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -86,6 +88,7 @@ func (a *App) renameGroup(from, to string) {
 	a.savePrefs()
 	delete(a.connCollapsed, from)
 	sortProfiles(a.profiles)
+	a.syncConnIndex()
 	if a.profilesPath != "" {
 		if err := saveProfiles(a.profilesPath, a.profiles); err != nil {
 			a.groupRenameErr = err.Error()
@@ -93,7 +96,11 @@ func (a *App) renameGroup(from, to string) {
 		}
 	}
 	a.groupRenameOpen = false
-	a.setStatus("Moved connections to %q", groupLabel(to))
+	if to == "" {
+		a.setStatus("Moved connections to %q", msg("Ungrouped"))
+	} else {
+		a.setStatus("Moved connections to %q", to)
+	}
 }
 
 func (a *App) deleteGroup(group string) {
@@ -112,6 +119,7 @@ func (a *App) deleteGroup(group string) {
 	a.savePrefs()
 	delete(a.connCollapsed, group)
 	sortProfiles(a.profiles)
+	a.syncConnIndex()
 	if a.profilesPath != "" {
 		if err := saveProfiles(a.profilesPath, a.profiles); err != nil {
 			a.setStatusErr(err)
@@ -125,11 +133,17 @@ func (a *App) deleteGroup(group string) {
 // another, for Duplicate.
 func copyProfileSecrets(from, to string) error {
 	for _, kind := range []string{"redis", "ssh", "ssh-passphrase", "sentinel", "proxy"} {
-		v := loadSecret("profile/" + from + "/" + kind)
-		if v == "" {
+		v, err := secretGet("profile/" + from + "/" + kind)
+		if errors.Is(err, mygo.ErrSecretNotFound) {
 			continue
 		}
-		if err := saveSecret("profile/"+to+"/"+kind, v); err != nil {
+		if err != nil {
+			return err
+		}
+		if len(v) == 0 {
+			continue
+		}
+		if err := saveSecret("profile/"+to+"/"+kind, string(v)); err != nil {
 			return err
 		}
 	}
@@ -151,18 +165,15 @@ func (a *App) duplicateProfile(id string) {
 	p := src
 	p.ID = newProfileID()
 	p.Name = src.label() + " copy"
-	a.profiles = append(a.profiles, p)
-	sortProfiles(a.profiles)
-	if err := copyProfileSecrets(src.ID, p.ID); err != nil {
-		a.setStatusErr(localError("duplicated, but a secret could not be copied: %s", err))
-		return
-	}
+	next := append(append([]Profile(nil), a.profiles...), p)
+	sortProfiles(next)
 	if a.profilesPath != "" {
-		if err := saveProfiles(a.profilesPath, a.profiles); err != nil {
+		if err := saveProfiles(a.profilesPath, next); err != nil {
 			a.setStatusErr(err)
 			return
 		}
 	}
+	a.profiles = next
 	a.selProfile = p.ID
 	for i := range a.profiles {
 		if a.profiles[i].ID == p.ID {
@@ -172,6 +183,10 @@ func (a *App) duplicateProfile(id string) {
 		}
 	}
 	a.connErr = message{}
+	if err := copyProfileSecrets(src.ID, p.ID); err != nil {
+		a.setStatusErr(localError("duplicated, but a secret could not be copied: %s", err))
+		return
+	}
 	a.setStatus("Duplicated connection")
 }
 

@@ -13,6 +13,9 @@ import (
 // Convert the complete batch before writing anything, so an invalid value
 // cannot leave half a batch on the server.
 func (s *Store) addRows(ctx context.Context, r rowEdit) error {
+	if s.client == nil {
+		return errNotConnected
+	}
 	v, err := parseNewValue(r.typ, r.bulkText)
 	if err != nil {
 		return err

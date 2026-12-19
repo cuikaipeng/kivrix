@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/redis/go-redis/v9"
 )
 
 const (
@@ -214,8 +215,12 @@ func infoValue(info map[string]map[string]string, section, key string) string {
 
 // loadSlowLog refreshes the server's slow log.
 func (s *session) loadSlowLog() {
-	if s.closed || s.slowLoading || !s.store.Connected() {
+	if s.closed || !s.store.Connected() {
 		return
+	}
+	limit := int64(128)
+	if n, err := strconv.ParseInt(strings.TrimSpace(s.slowLimitChoice), 10, 64); err == nil && n > 0 && n <= 1024 {
+		limit = n
 	}
 	s.slowID++
 	id := s.slowID
@@ -225,7 +230,7 @@ func (s *session) loadSlowLog() {
 	go func() {
 		ctx, cancel := st.commandContext()
 		defer cancel()
-		entries, total, err := st.SlowLog(ctx, 128)
+		entries, total, err := st.SlowLog(ctx, limit)
 		out := make([]slowEntry, 0, len(entries))
 		for _, e := range entries {
 			client := limitedText(e.ClientAddr, maxLiveText)
@@ -316,8 +321,8 @@ func (s *session) runCLI() {
 				s.appendCLI(cliEntry{command: line, result: result, err: err != nil})
 				s.tool = "cli"
 			})
+			s.tool = "cli"
 		})
-		s.tool = "cli"
 		return
 	}
 	if reason := cliBlocked(args[0]); reason != "" {
@@ -331,6 +336,9 @@ func (s *session) runCLI() {
 		ctx, cancel := st.commandContext()
 		defer cancel()
 		value, err := st.Do(ctx, args...)
+		if errors.Is(err, redis.Nil) {
+			value, err = nil, nil
+		}
 		result := formatReply(value)
 		if err != nil {
 			result = limitedText(err.Error(), maxCLIResult)
@@ -462,13 +470,8 @@ func (s *session) startPubSub() {
 	s.pubID++
 	id := s.pubID
 	ctx, cancel := context.WithCancel(context.Background())
-	ps := s.store.Subscribe(ctx, s.pubPatterns, channels...)
-	if ps == nil {
-		cancel()
-		s.pubErr = "Not connected."
-		return
-	}
-	s.pubCancel, s.pubSub = cancel, ps
+	st, patterns := s.store, s.pubPatterns
+	s.pubCancel = cancel
 	s.pubRunning = true
 	s.pubErr = ""
 	s.pubChannels = channels
@@ -483,6 +486,19 @@ func (s *session) startPubSub() {
 	}}
 	s.pubEvents = queue
 	go func() {
+		ps := st.Subscribe(ctx, patterns, channels...)
+		if ps == nil {
+			s.app.update(func() {
+				if s.closed || id != s.pubID {
+					return
+				}
+				s.pubRunning = false
+				s.pubErr = "Not connected."
+			})
+			return
+		}
+		stopClose := context.AfterFunc(ctx, func() { _ = ps.Close() })
+		defer stopClose()
 		defer ps.Close()
 		var budget liveBudget
 		for {
@@ -497,7 +513,7 @@ func (s *session) startPubSub() {
 					}
 					s.pubRunning = false
 					if ctx.Err() == nil {
-						s.pubErr = s.app.tr(err.Error())
+						s.pubErr = err.Error()
 					}
 				})
 				return
@@ -515,8 +531,9 @@ func (s *session) stopPubSub() {
 		s.pubCancel = nil
 	}
 	if s.pubSub != nil {
-		s.pubSub.Close()
+		ps := s.pubSub
 		s.pubSub = nil
+		go ps.Close()
 	}
 	s.pubRunning = false
 }
@@ -543,10 +560,11 @@ func (s *session) appendCommands(entries []CommandEntry) {
 
 func (s *session) clearCommandLog() { s.cmdLog = nil }
 
-// stopLive stops monitor and pub/sub before leaving the tool or session.
+// stopLive stops monitor, pub/sub and status sampling before leaving the tool or session.
 func (s *session) stopLive() {
 	s.stopMonitor()
 	s.stopPubSub()
+	s.stopStatusSampling()
 }
 
 // slowLogSummary is the list's subtitle.
@@ -754,7 +772,7 @@ func (s *session) loadMoreStream() {
 				s.val.Stream = append(s.val.Stream, e)
 				s.streamCursor = e.ID
 			}
-			s.streamMore = int64(len(s.val.Stream)) < s.val.Size
+			s.streamMore = len(entries) > 0 && int64(len(s.val.Stream)) < s.val.Size
 			s.val.Truncated = s.streamMore
 		})
 	}()
@@ -783,7 +801,7 @@ func (s *session) loadStreamGroups() {
 		defer cancel()
 		groups, err := st.StreamGroups(ctx, key)
 		s.app.update(func() {
-			if id != s.groupsID || s.closed {
+			if id != s.groupsID || s.closed || s.valKey != key {
 				return
 			}
 			s.groupsLoading = false
@@ -793,6 +811,25 @@ func (s *session) loadStreamGroups() {
 			}
 			s.groups = groups
 			s.val.Groups = int64(len(groups))
+			if s.groupSelected != "" {
+				found := false
+				for _, g := range groups {
+					if g.Name == s.groupSelected {
+						found = true
+						break
+					}
+				}
+				if !found {
+					s.groupSelected = ""
+					s.groupConsumers = nil
+					s.groupPending = nil
+					s.groupDetailLoading = false
+					s.groupDetailErr = ""
+					s.groupPendingMore = false
+					s.groupPendingCursor = ""
+					s.groupDetailID++
+				}
+			}
 		})
 	}()
 }
@@ -880,7 +917,7 @@ func (s *session) loadStreamGroupDetail(group string) {
 		consumers, cErr := st.StreamConsumers(ctx, key, group)
 		pending, pErr := st.StreamPendingPage(ctx, key, group, "-", 200)
 		s.app.update(func() {
-			if id != s.groupDetailID || s.closed || s.groupSelected != group {
+			if id != s.groupDetailID || s.closed || s.valKey != key || s.groupSelected != group {
 				return
 			}
 			s.groupDetailLoading = false
@@ -916,12 +953,16 @@ func (s *session) ackPending(id string) {
 			}
 			s.groupActionBusy = false
 			if err != nil {
-				s.groupDetailErr = err.Error()
+				if s.valKey == key && s.groupSelected == group {
+					s.groupDetailErr = err.Error()
+				}
 				return
 			}
 			s.setStatus("Acknowledged %d pending entries", n)
-			s.loadStreamGroupDetail(group)
-			s.loadStreamGroups()
+			if s.valKey == key && s.groupSelected == group {
+				s.loadStreamGroupDetail(group)
+				s.loadStreamGroups()
+			}
 		})
 	}()
 }
@@ -948,12 +989,16 @@ func (s *session) claimPending(id string) {
 			}
 			s.groupActionBusy = false
 			if err != nil {
-				s.groupDetailErr = err.Error()
+				if s.valKey == key && s.groupSelected == group {
+					s.groupDetailErr = err.Error()
+				}
 				return
 			}
 			s.setStatus("Claimed pending entry to %s", consumer)
-			s.loadStreamGroupDetail(group)
-			s.loadStreamGroups()
+			if s.valKey == key && s.groupSelected == group {
+				s.loadStreamGroupDetail(group)
+				s.loadStreamGroups()
+			}
 		})
 	}()
 }
@@ -970,10 +1015,13 @@ func (s *session) loadMoreGroupPending() {
 		defer cancel()
 		pending, err := st.StreamPendingPage(ctx, key, group, start, 200)
 		s.app.update(func() {
-			if s.closed || s.groupSelected != group {
+			if s.closed {
 				return
 			}
 			s.groupActionBusy = false
+			if s.valKey != key || s.groupSelected != group {
+				return
+			}
 			if err != nil {
 				s.groupDetailErr = err.Error()
 				return
@@ -1015,12 +1063,16 @@ func (s *session) deleteStreamConsumer(name string) {
 			}
 			s.groupActionBusy = false
 			if err != nil {
-				s.groupDetailErr = err.Error()
+				if s.valKey == key && s.groupSelected == group {
+					s.groupDetailErr = err.Error()
+				}
 				return
 			}
 			s.setStatus("Deleted consumer %s (%d pending)", name, n)
-			s.loadStreamGroupDetail(group)
-			s.loadStreamGroups()
+			if s.valKey == key && s.groupSelected == group {
+				s.loadStreamGroupDetail(group)
+				s.loadStreamGroups()
+			}
 		})
 	}()
 }
@@ -1054,7 +1106,9 @@ func (s *session) autoClaimPending() {
 			s.groupActionBusy = false
 			s.groupAutoClaiming = false
 			if err != nil {
-				s.groupDetailErr = err.Error()
+				if s.valKey == key && s.groupSelected == group {
+					s.groupDetailErr = err.Error()
+				}
 				return
 			}
 			if next != "" {
@@ -1062,8 +1116,10 @@ func (s *session) autoClaimPending() {
 			} else {
 				s.setStatus("Auto-claimed %d pending entries", n)
 			}
-			s.loadStreamGroupDetail(group)
-			s.loadStreamGroups()
+			if s.valKey == key && s.groupSelected == group {
+				s.loadStreamGroupDetail(group)
+				s.loadStreamGroups()
+			}
 		})
 	}()
 }

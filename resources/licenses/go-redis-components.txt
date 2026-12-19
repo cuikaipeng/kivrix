@@ -1,4 +1,4 @@
-Additional notices for github.com/redis/go-redis/v9 v9.23.0
+Additional notices for github.com/redis/go-redis/v9 v9.24.1
 The module's top-level BSD-2-Clause license is in go-redis.txt.
 These file-level notices are retained in addition to that license.
 

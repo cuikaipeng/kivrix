@@ -193,29 +193,28 @@ value and removes the old key rather than being a single atomic command.
   or the last active profile and DB when the app starts.
 - General also configures SCAN count, collection page size, refresh
   interval, editor/CLI fonts and sizes, line numbers, folding and soft wrap.
-- `preferences.json` next to `profiles.json` stores the appearance
-  (Follow System/Light/Dark), background wash, translucency, language
-  (Follow System/English/简体中文), default value format and decoder for new sessions, named custom decoder
-  commands, and whether to check for updates on launch (enabled by default).
+- `preferences.json` next to `profiles.json` stores the appearance polarity
+  (Follow System/Light/Dark), theme style (`Obsidian`, `Atelier`, `Bento`,
+  `Terminal`), language (Follow System/English/简体中文), default value format
+  and decoder for new sessions, named custom decoder commands, and whether to
+  check for updates on launch (enabled by default).
 - General settings, the top-left connection menu and the native application
   menu offer manual update checks. New versions appear at the main window's
   top right. Downloading verifies and prepares a signed update; **Install and
   restart** activates it with protection for unsaved edits. Self-updating
   requires a packaged app in a writable location; Linux DEB installations
   use their package manager.
-- The settings button opens a separate native Settings window: a
-  navigation rail over the app wash on the left, a white card with the
-  page on the right, and native window controls instead of an in-content
-  close button. Appearance follows kero: theme, language, translucent
-  window with adjustable background transparency (0–100%, default 40%)
-  and ten background washes (Petal, Mist, Meadow, Dusk, Tide, Apricot,
-  Aurora, Dune, Paper, Plain). The slider
-  previews both windows immediately and saves automatically; text and
-  content cards stay opaque. The wash fades smoothly to a subtle 25% tint
-  at the slider's maximum, preserving the selected colors. On macOS, the
-  system's blurred under-window material follows the selected light/dark
-  appearance. Platforms without a blurred material use an opaque background.
-  Decoders manages custom commands; Shortcuts lists the fixed keymap.
+- The settings button opens a separate native Settings window styled with the
+  active theme. **Appearance** configures light/dark polarity, language, and
+  four original desktop themes — **Obsidian Bench** (46px left activity rail,
+  edge-to-edge split panes, bottom telemetry bar), **Atelier Paper** (warm
+  editorial palette, segmented tool pill, right-side key metadata and TTL
+  progress drawer), **Bento Command** (peer rounded bento panes, omnibar
+  breadcrumb, collapsible bottom CLI console drawer via `Cmd+J` or top-bar
+  toggle), and **Terminal Grid** (sharp 2px technical grid, numbered pane
+  headers, shortcut-badged tabs, inline ops sparkline). All four themes can
+  also be switched from the command palette. Decoders manages custom commands;
+  Shortcuts lists the fixed keymap.
 - The GitHub release check can download the matching asset, verify its
   SHA-256 digest and open the installer. It does not silently replace the
   running app.

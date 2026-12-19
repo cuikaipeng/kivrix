@@ -155,7 +155,7 @@ func (s *Store) Connect(cfg ConnConfig) error {
 	case "sentinel":
 		cl = redis.NewFailoverClient(&redis.FailoverOptions{
 			PoolSize: 4, MaxActiveConns: 8, PipelinePoolSize: 2,
-			ReadTimeout: time.Duration(cfg.CommandTimeout) * time.Second, WriteTimeout: time.Duration(cfg.CommandTimeout) * time.Second, ContextTimeoutEnabled: true,
+			DialTimeout: cfg.connectionTimeout(), ReadTimeout: cfg.rwTimeout(), WriteTimeout: cfg.rwTimeout(), ContextTimeoutEnabled: true,
 			MasterName:       cfg.MasterName,
 			SentinelAddrs:    cfg.SentinelAddrs,
 			SentinelUsername: cfg.SentinelUsername,
@@ -175,7 +175,7 @@ func (s *Store) Connect(cfg ConnConfig) error {
 				return client
 			},
 			PoolSize: 4, MaxActiveConns: 8, PipelinePoolSize: 2,
-			ReadTimeout: time.Duration(cfg.CommandTimeout) * time.Second, WriteTimeout: time.Duration(cfg.CommandTimeout) * time.Second, ContextTimeoutEnabled: true,
+			DialTimeout: cfg.connectionTimeout(), ReadTimeout: cfg.rwTimeout(), WriteTimeout: cfg.rwTimeout(), ContextTimeoutEnabled: true,
 			Addrs:    cfg.ClusterAddrs,
 			Username: cfg.Username,
 			Password: cfg.Password,
@@ -186,7 +186,7 @@ func (s *Store) Connect(cfg ConnConfig) error {
 		cl = redis.NewClient(&redis.Options{
 			PoolSize: 4, MaxActiveConns: 8, PipelinePoolSize: 2,
 			Network:     cfg.Network,
-			ReadTimeout: time.Duration(cfg.CommandTimeout) * time.Second, WriteTimeout: time.Duration(cfg.CommandTimeout) * time.Second, ContextTimeoutEnabled: true,
+			DialTimeout: cfg.connectionTimeout(), ReadTimeout: cfg.rwTimeout(), WriteTimeout: cfg.rwTimeout(), ContextTimeoutEnabled: true,
 			Addr:     cfg.Addr,
 			Username: cfg.Username,
 			Password: cfg.Password,
@@ -352,9 +352,9 @@ func dialSSH(ctx context.Context, cfg ConnConfig, base func(ctx context.Context,
 		}
 		return nil, errors.New("ssh: a password, private key or agent is required")
 	}
-	addr := cfg.SSH.Addr
-	if !strings.Contains(addr, ":") {
-		addr += ":22"
+	addr := strings.TrimSpace(cfg.SSH.Addr)
+	if _, _, err := net.SplitHostPort(addr); err != nil {
+		addr = net.JoinHostPort(strings.Trim(addr, "[]"), "22")
 	}
 	conn, err := base(ctx, "tcp", addr)
 	if err != nil {
@@ -498,7 +498,9 @@ func (s *Store) stringPreview(ctx context.Context, key string) (ValuePage, error
 	if err != nil {
 		return ValuePage{}, err
 	}
-	v.TTL, _ = s.client.TTL(ctx, key).Result()
+	if ttl, err := s.client.TTL(ctx, key).Result(); err == nil {
+		v.TTL = ttl
+	}
 	return ValuePage{Value: v}, nil
 }
 
@@ -728,7 +730,8 @@ func (s *Store) GetValuePage(ctx context.Context, key string, cursor uint64, off
 			v.LastID = info.LastGeneratedID
 			v.Groups = info.Groups
 		}
-		msgs, err := s.client.XRevRangeN(ctx, key, "+", "-", int64(count)).Result()
+		var msgs []redis.XMessage
+		msgs, err = s.client.XRevRangeN(ctx, key, "+", "-", int64(count)).Result()
 		if err != nil {
 			break
 		}
@@ -1048,11 +1051,27 @@ func (s *Store) StreamDel(ctx context.Context, key, id string) error {
 }
 
 // SetString replaces a string key's value, keeping its TTL.
+// Redis before 6.0 does not support SET ... KEEPTTL and returns "ERR syntax error",
+// so fall back to reading PTTL and writing with EX/PX (or no expiry).
 func (s *Store) SetString(ctx context.Context, key, value string) error {
 	if s.client == nil {
 		return errNotConnected
 	}
-	return s.client.Set(ctx, key, value, -1).Err()
+	err := s.client.Set(ctx, key, value, redis.KeepTTL).Err()
+	if err == nil || !strings.Contains(strings.ToLower(err.Error()), "syntax") {
+		return err
+	}
+	pttl, pttlErr := s.client.PTTL(ctx, key).Result()
+	if pttlErr != nil {
+		return pttlErr
+	}
+	ttl := pttl
+	if pttl < 0 {
+		ttl = 0
+	} else if pttl == 0 {
+		ttl = time.Millisecond
+	}
+	return s.client.Set(ctx, key, value, ttl).Err()
 }
 
 // DeleteKeys removes keys and reports how many existed.
@@ -1091,7 +1110,8 @@ func (s *Store) DeletePrefix(ctx context.Context, prefix string, progress ...fun
 	for round := 0; round < 10; round++ {
 		found := 0
 		var unlinkErr error
-		_, _, scanErr := s.ScanKeys(ctx, pattern, 0, func(keys []string) {
+		scanCtx, cancelScan := context.WithCancel(ctx)
+		_, _, scanErr := s.ScanKeys(scanCtx, pattern, 0, func(keys []string) {
 			if unlinkErr != nil || len(keys) == 0 {
 				return
 			}
@@ -1100,6 +1120,7 @@ func (s *Store) DeletePrefix(ctx context.Context, prefix string, progress ...fun
 					n, err := s.client.Unlink(ctx, key).Result()
 					if err != nil {
 						unlinkErr = err
+						cancelScan()
 						return
 					}
 					total += n
@@ -1108,6 +1129,7 @@ func (s *Store) DeletePrefix(ctx context.Context, prefix string, progress ...fun
 				n, err := s.client.Unlink(ctx, keys...).Result()
 				if err != nil {
 					unlinkErr = err
+					cancelScan()
 					return
 				}
 				total += n
@@ -1117,11 +1139,12 @@ func (s *Store) DeletePrefix(ctx context.Context, prefix string, progress ...fun
 				fn(total)
 			}
 		})
-		if scanErr != nil {
-			return total, scanErr
-		}
+		cancelScan()
 		if unlinkErr != nil {
 			return total, unlinkErr
+		}
+		if scanErr != nil {
+			return total, scanErr
 		}
 		if found == 0 {
 			return total, nil
@@ -1131,16 +1154,16 @@ func (s *Store) DeletePrefix(ctx context.Context, prefix string, progress ...fun
 }
 
 // escapeGlob escapes the characters Redis' glob matching gives a meaning,
-// so a prefix matches literally.
+// so a prefix matches literally (preserving raw bytes for binary keys).
 func escapeGlob(s string) string {
 	var b strings.Builder
 	b.Grow(len(s))
-	for _, r := range s {
-		switch r {
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
 		case '*', '?', '[', ']', '\\':
 			b.WriteByte('\\')
 		}
-		b.WriteRune(r)
+		b.WriteByte(s[i])
 	}
 	return b.String()
 }
@@ -1362,68 +1385,68 @@ type NewKeyValue struct {
 
 // CreateKey makes a key of one of the basic types, with an optional TTL.
 func (s *Store) CreateKey(ctx context.Context, key, typ string, v NewKeyValue, ttl time.Duration) error {
+	return s.createKey(ctx, key, typ, v, ttl, false)
+}
+
+// ReplaceKey atomically replaces an existing key (or creates it) within a
+// single MULTI/EXEC transaction after validating the payload.
+func (s *Store) ReplaceKey(ctx context.Context, key, typ string, v NewKeyValue, ttl time.Duration) error {
+	return s.createKey(ctx, key, typ, v, ttl, true)
+}
+
+func (s *Store) createKey(ctx context.Context, key, typ string, v NewKeyValue, ttl time.Duration, overwrite bool) error {
 	if s.client == nil {
 		return errNotConnected
 	}
 	if key == "" {
 		return errors.New("key name is empty")
 	}
-	exists, err := s.client.Exists(ctx, key).Result()
-	if err != nil {
+	if err := validateNewKeyValue(typ, v); err != nil {
 		return err
 	}
-	if exists > 0 {
-		return fmt.Errorf("key %q already exists", key)
+	if !overwrite {
+		exists, err := s.client.Exists(ctx, key).Result()
+		if err != nil {
+			return err
+		}
+		if exists > 0 {
+			return fmt.Errorf("key %q already exists", key)
+		}
 	}
 	pipe := s.client.TxPipeline()
+	if overwrite {
+		pipe.Unlink(ctx, key)
+	}
 	switch typ {
 	case "string":
 		pipe.Set(ctx, key, v.String, 0)
 	case "hash":
-		if len(v.Fields) == 0 {
-			return errors.New("a hash needs at least one field")
-		}
 		args := make([]any, 0, len(v.Fields)*2)
 		for f, val := range v.Fields {
 			args = append(args, f, val)
 		}
 		pipe.HSet(ctx, key, args...)
 	case "list":
-		if len(v.Items) == 0 {
-			return errors.New("a list needs at least one element")
-		}
 		args := make([]any, len(v.Items))
 		for i, item := range v.Items {
 			args[i] = item
 		}
 		pipe.RPush(ctx, key, args...)
 	case "set":
-		if len(v.Items) == 0 {
-			return errors.New("a set needs at least one member")
-		}
 		args := make([]any, len(v.Items))
 		for i, item := range v.Items {
 			args[i] = item
 		}
 		pipe.SAdd(ctx, key, args...)
 	case "zset":
-		if len(v.Scores) == 0 {
-			return errors.New("a sorted set needs at least one member")
-		}
 		zs := make([]redis.Z, 0, len(v.Scores))
 		for member, score := range v.Scores {
 			zs = append(zs, redis.Z{Score: score, Member: member})
 		}
 		pipe.ZAdd(ctx, key, zs...)
 	case "json":
-		if !json.Valid([]byte(v.String)) {
-			return errors.New("value is not valid JSON")
-		}
 		pipe.Do(ctx, "JSON.SET", key, ".", v.String)
 	case "stream":
-		if len(v.Stream) == 0 {
-			return errors.New("a stream needs at least one entry")
-		}
 		for _, entry := range v.Stream {
 			id := entry.ID
 			if id == "" {
@@ -1435,14 +1458,51 @@ func (s *Store) CreateKey(ctx context.Context, key, typ string, v NewKeyValue, t
 			}
 			pipe.XAdd(ctx, &redis.XAddArgs{Stream: key, ID: id, Values: vals})
 		}
-	default:
-		return fmt.Errorf("type %q is not supported yet", typ)
 	}
 	if ttl > 0 {
 		pipe.Expire(ctx, key, ttl)
 	}
-	_, err = pipe.Exec(ctx)
+	_, err := pipe.Exec(ctx)
 	return err
+}
+
+func validateNewKeyValue(typ string, v NewKeyValue) error {
+	switch typ {
+	case "string":
+		return nil
+	case "hash":
+		if len(v.Fields) == 0 {
+			return errors.New("a hash needs at least one field")
+		}
+	case "list":
+		if len(v.Items) == 0 {
+			return errors.New("a list needs at least one element")
+		}
+	case "set":
+		if len(v.Items) == 0 {
+			return errors.New("a set needs at least one member")
+		}
+	case "zset":
+		if len(v.Scores) == 0 {
+			return errors.New("a sorted set needs at least one member")
+		}
+	case "json":
+		if !json.Valid([]byte(v.String)) {
+			return errors.New("value is not valid JSON")
+		}
+	case "stream":
+		if len(v.Stream) == 0 {
+			return errors.New("a stream needs at least one entry")
+		}
+		for _, entry := range v.Stream {
+			if len(entry.Fields) == 0 {
+				return errors.New("a stream entry needs at least one field")
+			}
+		}
+	default:
+		return fmt.Errorf("type %q is not supported yet", typ)
+	}
+	return nil
 }
 
 // RenameKey renames old to new, refusing to overwrite an existing key.
@@ -1478,10 +1538,12 @@ func (s *Store) RenameKey(ctx context.Context, old, new string) error {
 			return fmt.Errorf("key %q does not exist", old)
 		}
 		ttl := pttl
-		if ttl < 0 {
+		if pttl < 0 {
 			ttl = 0
+		} else if pttl == 0 {
+			ttl = time.Millisecond
 		}
-		if err := s.client.RestoreReplace(ctx, new, ttl, dump).Err(); err != nil {
+		if err := s.client.Restore(ctx, new, ttl, dump).Err(); err != nil {
 			return err
 		}
 		return s.client.Del(ctx, old).Err()
@@ -1566,7 +1628,7 @@ func parseServerInfo(info string) string {
 }
 
 func formatFloat(f float64) string {
-	return strings.TrimRight(strings.TrimRight(fmt.Sprintf("%.6f", f), "0"), ".")
+	return strconv.FormatFloat(f, 'g', -1, 64)
 }
 
 // HashSet writes a hash field, renaming oldField to field when it changed.
@@ -1625,6 +1687,14 @@ func (s *Store) ListPush(ctx context.Context, key, value string) error {
 		return errNotConnected
 	}
 	return s.client.RPush(ctx, key, value).Err()
+}
+
+// ListPrepend prepends an element.
+func (s *Store) ListPrepend(ctx context.Context, key, value string) error {
+	if s.client == nil {
+		return errNotConnected
+	}
+	return s.client.LPush(ctx, key, value).Err()
 }
 
 // listDelScript swaps the element at index for a unique marker, then

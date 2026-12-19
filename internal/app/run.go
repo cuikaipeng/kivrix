@@ -1,8 +1,5 @@
 package app
 
-// Portions of the desktop layout and controls are adapted from kero.
-// Copyright (c) 2026 EGOIST. MIT License; see third_party/licenses/kero.txt.
-
 import (
 	"log"
 	"net/http"
@@ -67,8 +64,8 @@ func Main() {
 			MinHeight: 520,
 			// Opens where the user left it last time.
 			StateKey:        "main",
-			Vibrancy:        a.windowVibrancy(),
-			BackgroundColor: "light-dark(#f3eef6, #17141f)",
+			Vibrancy:        mygo.VibrancyNone,
+			BackgroundColor: a.windowBackgroundColor(),
 			Content:         ui.View(a.view),
 		}))
 		a.win.OnClose(func(e *mygo.CloseEvent) {
@@ -91,6 +88,11 @@ func Main() {
 				a.savePrefs()
 			}
 			a.closed = true
+			if sw := a.settingsWin; sw != nil {
+				a.settingsWin = nil
+				a.prefsOpen = false
+				sw.Close()
+			}
 			if a.updateCancel != nil {
 				a.updateCancel()
 			}
@@ -121,14 +123,12 @@ func Main() {
 	}
 }
 
-// framed hides the title bar and keeps the window's controls where the
-// platform has them, so the view draws the title bar as Kero does.
+// framed hides the native title bar while preserving platform window chrome.
 func framed(o mygo.WindowOptions) mygo.WindowOptions {
 	if runtime.GOOS == "darwin" {
 		o.TitleBarStyle = mygo.TitleBarHiddenInset
 		o.TitleBarHeight = topBarH
-		// Center the traffic lights on the bar's midline, as Kero does.
-		o.TrafficLightPosition = &mygo.Point{X: 18, Y: topBarH/2 - 7}
+		o.TrafficLightPosition = &mygo.Point{X: 16, Y: topBarH/2 - 7}
 		return o
 	}
 	o.TitleBarStyle = mygo.TitleBarHidden

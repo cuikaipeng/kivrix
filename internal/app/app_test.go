@@ -231,6 +231,8 @@ func TestValuePanelHash(t *testing.T) {
 func TestValuePanelString(t *testing.T) {
 	a := newApp()
 	s := testSession(a, ConnConfig{Addr: "127.0.0.1:6379"})
+	s.keys.add("s")
+	s.sel.Add("s")
 	s.valKey = "s"
 	s.val = Value{Type: "string", TTL: -1, Str: "hello", Size: 5}
 	s.strEditor.Buffer = nil
@@ -614,6 +616,8 @@ func TestValueToolbar(t *testing.T) {
 func TestFormattedString(t *testing.T) {
 	a := newApp()
 	s := testSession(a, ConnConfig{Name: "local", Addr: "127.0.0.1:6379"})
+	s.keys.add("s")
+	s.sel.Add("s")
 	s.valKey = "s"
 	s.val = Value{Type: "string", Str: `{"a":1}`, Size: 7}
 	s.valFormat = "JSON"

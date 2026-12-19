@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"sort"
 	"strconv"
 	"strings"
@@ -53,6 +54,7 @@ type session struct {
 	dbKeys      map[int]int64
 	dbGen       uint64
 	dbSwitching bool
+	dbSwitchGen uint64
 
 	val                  Value
 	valKey               string
@@ -63,6 +65,7 @@ type session struct {
 	valErr               string
 	valID                uint64
 	valQuery             string
+	valMatch             string
 	valFormat            string
 	valDecode            string
 	valCursor            uint64
@@ -94,8 +97,9 @@ type session struct {
 	statusErr bool
 	closed    bool
 
-	// tool is the working card's page: browser or one of the server tools.
-	tool string
+	// tool is the working pane's page: browser or one of the server tools.
+	tool            string
+	bentoDrawerOpen bool
 
 	statusInfo     map[string]map[string]string
 	statusRaw      string
@@ -206,6 +210,7 @@ type session struct {
 	autoRefresh bool
 	autoTimer   *time.Timer
 	autoEvery   time.Duration
+	autoGen     uint64
 
 	ioBusy                     bool
 	ioCancel                   context.CancelFunc
@@ -229,6 +234,7 @@ type rowEdit struct {
 	err               string
 	busy              bool
 	loading           bool
+	loadFailed        bool
 	codec             valueCodec
 	bulk, head        bool
 	bulkText          string
@@ -376,7 +382,7 @@ func scanPattern(q string) string {
 	if q == "" {
 		return "*"
 	}
-	return "*" + q + "*"
+	return "*" + escapeGlob(q) + "*"
 }
 
 func (s *session) scheduleScan() {
@@ -442,7 +448,9 @@ func (s *session) startScanNow() {
 		applied := make(chan bool, 1)
 		cursor := ""
 		for ctx.Err() == nil {
-			keys, next, err := st.scanFiltered(ctx, cursor, filter, count)
+			pageCtx, pageCancel := st.commandContextFrom(ctx)
+			keys, next, err := st.scanFiltered(pageCtx, cursor, filter, count)
+			pageCancel()
 			s.app.update(func() {
 				if id != s.scanID || s.closed || ctx.Err() != nil {
 					applied <- false
@@ -597,6 +605,7 @@ func (s *session) loadValueNow(key string) {
 	s.valErr = ""
 	s.val = Value{}
 	s.valQuery = ""
+	s.valMatch = ""
 	s.valCursor = 0
 	s.valOffset = 0
 	s.valMore = false
@@ -608,9 +617,7 @@ func (s *session) loadValueNow(key string) {
 	s.streamMore = false
 	s.streamCursor = ""
 	s.streamIndices = nil
-	s.groupsOpen = false
-	s.groups = nil
-	s.groupsID++
+	s.resetStreamGroups()
 	if s.valTimer != nil {
 		s.valTimer.Stop()
 		s.valTimer = nil
@@ -618,17 +625,40 @@ func (s *session) loadValueNow(key string) {
 	s.fetchValue(id, 0, 0, false)
 }
 
+func (s *session) resetStreamGroups() {
+	s.groupsOpen = false
+	s.groups = nil
+	s.groupsLoading = false
+	s.groupsErr = ""
+	s.groupsID++
+	s.groupSelected = ""
+	s.groupConsumers = nil
+	s.groupPending = nil
+	s.groupDetailLoading = false
+	s.groupDetailErr = ""
+	s.groupDetailID++
+	s.groupPendingMore = false
+	s.groupPendingCursor = ""
+	s.trimOpen = false
+}
+
 // valueMatch is the SCAN filter for the loaded type.
 func (s *session) valueMatch() string {
 	if s.val.Type == "string" || s.valQuery == "" {
 		return ""
 	}
-	return "*" + s.valQuery + "*"
+	if s.val.Type == "list" {
+		return "*" + s.valQuery + "*"
+	}
+	return "*" + escapeGlob(s.valQuery) + "*"
 }
 
 // fetchValue loads one page; more appends, and is false only on reload.
 func (s *session) fetchValue(id uint64, cursor uint64, offset int, more bool) {
-	key, st, match, pageSize := s.valKey, s.store, s.valueMatch(), s.valuePageSize()
+	if !more {
+		s.valMatch = s.valueMatch()
+	}
+	key, st, match, pageSize := s.valKey, s.store, s.valMatch, s.valuePageSize()
 	if s.valCancel != nil {
 		s.valCancel()
 	}
@@ -641,10 +671,13 @@ func (s *session) fetchValue(id uint64, cursor uint64, offset int, more bool) {
 			p, err = st.stringPreview(ctx, key)
 		}
 		s.app.update(func() {
-			if id != s.valID || s.valKey != key || s.closed {
+			if id != s.valID || s.closed {
 				return
 			}
 			s.valLoading, s.valLoadingMore = false, false
+			if s.valKey != key {
+				return
+			}
 			if err != nil {
 				if more {
 					s.setStatusErr(err)
@@ -660,6 +693,43 @@ func (s *session) fetchValue(id uint64, cursor uint64, offset int, more bool) {
 
 // applyValuePage stores a page and loads a string into the editor.
 func (s *session) applyValuePage(p ValuePage, more bool) {
+	if more && p.Type != s.val.Type {
+		more = false
+	}
+	if more {
+		switch p.Type {
+		case "hash", "zset":
+			if len(p.Pairs) > 0 {
+				seen := make(map[string]struct{}, len(s.val.Pairs))
+				for _, pair := range s.val.Pairs {
+					seen[pair[0]] = struct{}{}
+				}
+				dedup := p.Pairs[:0]
+				for _, pair := range p.Pairs {
+					if _, exists := seen[pair[0]]; !exists {
+						seen[pair[0]] = struct{}{}
+						dedup = append(dedup, pair)
+					}
+				}
+				p.Pairs = dedup
+			}
+		case "set":
+			if len(p.Items) > 0 {
+				seen := make(map[string]struct{}, len(s.val.Items))
+				for _, item := range s.val.Items {
+					seen[item] = struct{}{}
+				}
+				dedup := p.Items[:0]
+				for _, item := range p.Items {
+					if _, exists := seen[item]; !exists {
+						seen[item] = struct{}{}
+						dedup = append(dedup, item)
+					}
+				}
+				p.Items = dedup
+			}
+		}
+	}
 	size, rows := valueFootprint(p.Value)
 	if more {
 		oldSize, oldRows := valueFootprint(s.val)
@@ -804,6 +874,7 @@ func (s *session) clearValue() {
 	s.valLoadingMore = false
 	s.valErr = ""
 	s.valQuery = ""
+	s.valMatch = ""
 	s.valCursor = 0
 	s.valOffset = 0
 	s.valMore = false
@@ -815,9 +886,7 @@ func (s *session) clearValue() {
 	s.streamMore = false
 	s.streamCursor = ""
 	s.streamIndices = nil
-	s.groupsOpen = false
-	s.groups = nil
-	s.groupsID++
+	s.resetStreamGroups()
 }
 
 func (s *session) saveString(done ...func(error)) {
@@ -834,17 +903,31 @@ func (s *session) saveValueBuffer(state *editor.State, codec valueCodec, callbac
 			fn(err)
 		}
 	}
-	if !s.writable() || s.val.PreviewOnly {
+	if s.closed {
+		done(errSaveObsolete)
+		return
+	}
+	if s.cfg.ReadOnly || s.val.PreviewOnly {
+		s.setStatusErr(errReadOnly)
 		done(errReadOnly)
 		return
 	}
+	if s.dbSwitching || s.keyBusy || s.ioBusy {
+		err := localError("Wait for the current transfer or deletion to finish.")
+		s.setStatusErr(err)
+		done(err)
+		return
+	}
 	buf := state.Buffer
-	if buf == nil || s.valueSaving || s.closed || s.valKey == "" {
+	if buf == nil || s.valueSaving || s.valKey == "" {
 		done(errSaveObsolete)
 		return
 	}
 	s.valueSaving = true
 	key, text, typ := s.valKey, buf.String(), s.val.Type
+	if typ == "json" {
+		codec.jsonTarget = true
+	}
 	version, id, st := buf.Version(), s.valID, s.store
 	go func() {
 		ctx, cancel := st.commandContext()
@@ -858,11 +941,15 @@ func (s *session) saveValueBuffer(state *editor.State, codec valueCodec, callbac
 			}
 		}
 		s.app.update(func() {
-			if s.closed || id != s.valID || s.valKey != key || state.Buffer != buf {
+			if s.closed || id != s.valID {
 				done(errSaveObsolete)
 				return
 			}
 			s.valueSaving = false
+			if s.valKey != key || state.Buffer != buf {
+				done(errSaveObsolete)
+				return
+			}
 			if err != nil {
 				done(err)
 				s.setStatusErr(err)
@@ -1059,7 +1146,7 @@ func (s *session) switchDBNow(db int, callbacks ...func(error)) {
 			fn(err)
 		}
 	}
-	if s.ioBusy || s.keyBusy {
+	if s.ioBusy || s.keyBusy || s.dbSwitching {
 		done(localError("Wait for the current transfer or deletion to finish."))
 		return
 	}
@@ -1077,6 +1164,8 @@ func (s *session) switchDBNow(db int, callbacks ...func(error)) {
 	s.scanID++
 	s.scanning = false
 	s.dbSwitching = true
+	s.dbSwitchGen++
+	gen := s.dbSwitchGen
 	s.setStatus("Switching to db%d…", db)
 	st := s.store
 	go func() {
@@ -1084,7 +1173,11 @@ func (s *session) switchDBNow(db int, callbacks ...func(error)) {
 		defer cancel()
 		err := st.SelectDB(ctx, db)
 		s.app.update(func() {
-			if s.closed {
+			if s.closed || gen != s.dbSwitchGen {
+				if err == nil {
+					st.Close()
+				}
+				done(errSaveObsolete)
 				return
 			}
 			s.dbSwitching = false
@@ -1196,7 +1289,7 @@ func (s *session) saveRow(r rowEdit, done func(error)) {
 			case "list":
 				if r.mode == "add" {
 					if r.head {
-						err = st.client.LPush(ctx, r.key, r.value).Err()
+						err = st.ListPrepend(ctx, r.key, r.value)
 					} else {
 						err = st.ListPush(ctx, r.key, r.value)
 					}
@@ -1245,7 +1338,20 @@ func (s *session) saveRow(r rowEdit, done func(error)) {
 
 // deleteRow removes one row and reloads the value.
 func (s *session) deleteRow(r rowEdit, done func(error)) {
-	st := s.store
+	if s.closed {
+		done(errSaveObsolete)
+		return
+	}
+	if s.cfg.ReadOnly {
+		done(errReadOnly)
+		return
+	}
+	if s.dbSwitching || s.keyBusy || s.ioBusy {
+		done(localError("Wait for the current transfer or deletion to finish."))
+		return
+	}
+	s.keyBusy = true
+	st, db, valueID := s.store, s.db, s.valID
 	go func() {
 		ctx, cancel := st.commandContext()
 		defer cancel()
@@ -1263,6 +1369,7 @@ func (s *session) deleteRow(r rowEdit, done func(error)) {
 			err = st.StreamDel(ctx, r.key, r.field)
 		}
 		s.app.update(func() {
+			s.keyBusy = false
 			if s.closed {
 				return
 			}
@@ -1270,7 +1377,9 @@ func (s *session) deleteRow(r rowEdit, done func(error)) {
 				done(err)
 				return
 			}
-			s.reloadValue()
+			if s.db == db && s.valID == valueID && s.valKey == r.key {
+				s.reloadValue()
+			}
 			s.setStatus("Deleted %s row", r.typ)
 			done(nil)
 		})
@@ -1279,6 +1388,7 @@ func (s *session) deleteRow(r rowEdit, done func(error)) {
 
 // toggleAutoRefresh reloads the current value every five seconds.
 func (s *session) toggleAutoRefresh() {
+	s.autoGen++
 	if s.autoRefresh {
 		s.autoRefresh = false
 		if s.autoTimer != nil {
@@ -1300,9 +1410,13 @@ func (s *session) scheduleAutoRefresh() {
 	if !s.autoRefresh || s.closed {
 		return
 	}
+	if s.autoTimer != nil {
+		s.autoTimer.Stop()
+	}
+	gen := s.autoGen
 	s.autoTimer = time.AfterFunc(s.autoEvery, func() {
 		s.app.update(func() {
-			if s.closed || !s.autoRefresh {
+			if s.closed || !s.autoRefresh || gen != s.autoGen {
 				return
 			}
 			if s.app.cur() != s || s.app.suspended {
@@ -1311,8 +1425,7 @@ func (s *session) scheduleAutoRefresh() {
 			}
 			if s.tool == "browser" {
 				if s.valKey != "" {
-					if (s.strEditor.Buffer != nil && s.strEditor.Buffer.Modified()) ||
-						(s.encodedEditorActive() && s.decodedEditor.Buffer != nil && s.decodedEditor.Buffer.Modified()) {
+					if s.editorModified() {
 						s.setStatus("Auto refresh paused: unsaved edits")
 					} else if s.app.rowOpen && s.app.rowSessionID == s.id {
 						// A row editor is open; keep the table still.
@@ -1351,12 +1464,26 @@ func (s *session) selectedKeys() []string {
 
 // renameKey renames one key in Redis and in the browser.
 func (s *session) renameKey(old, next string, done func(error)) {
-	st := s.store
+	if s.closed {
+		done(errSaveObsolete)
+		return
+	}
+	if s.cfg.ReadOnly {
+		done(errReadOnly)
+		return
+	}
+	if s.valueSaving || s.dbSwitching || s.keyBusy || s.ioBusy {
+		done(localError("Wait for the current transfer or deletion to finish."))
+		return
+	}
+	s.keyBusy = true
+	st, db := s.store, s.db
 	go func() {
 		ctx, cancel := st.commandContext()
 		defer cancel()
 		err := st.RenameKey(ctx, old, next)
 		s.app.update(func() {
+			s.keyBusy = false
 			if s.closed {
 				return
 			}
@@ -1364,13 +1491,19 @@ func (s *session) renameKey(old, next string, done func(error)) {
 				done(err)
 				return
 			}
-			s.keys.remove(old)
-			s.keys.add(next)
-			s.reveal(next)
-			s.sel.Remove(old)
-			s.sel.Add(next)
-			if s.valKey == old {
-				s.valKey = next
+			if s.db == db {
+				s.keys.remove(old)
+				s.keys.add(next)
+				s.reveal(next)
+				s.sel.Remove(old)
+				s.sel.Add(next)
+				if s.valKey == old {
+					wasLoading := s.valLoading
+					s.valKey = next
+					if wasLoading {
+						s.loadValueNow(next)
+					}
+				}
 			}
 			s.setStatus("Renamed %s to %s", old, next)
 			done(nil)
@@ -1384,8 +1517,25 @@ func (s *session) setTTL(keys []string, seconds int64, done func(error)) {
 		done(nil)
 		return
 	}
-	ttl := time.Duration(seconds) * time.Second
-	st := s.store
+	if s.closed {
+		done(errSaveObsolete)
+		return
+	}
+	if s.cfg.ReadOnly {
+		done(errReadOnly)
+		return
+	}
+	if s.dbSwitching || s.keyBusy || s.ioBusy {
+		done(localError("Wait for the current transfer or deletion to finish."))
+		return
+	}
+	if seconds > maxTTLSeconds {
+		done(fmt.Errorf("TTL exceeds maximum supported seconds"))
+		return
+	}
+	ttl := durationSeconds(seconds)
+	s.keyBusy = true
+	st, db := s.store, s.db
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
@@ -1397,6 +1547,7 @@ func (s *session) setTTL(keys []string, seconds int64, done func(error)) {
 			}
 		}
 		s.app.update(func() {
+			s.keyBusy = false
 			if s.closed {
 				return
 			}
@@ -1404,12 +1555,14 @@ func (s *session) setTTL(keys []string, seconds int64, done func(error)) {
 				done(first)
 				return
 			}
-			for _, key := range keys {
-				if key == s.valKey {
-					if seconds <= 0 {
-						s.val.TTL = -1
-					} else {
-						s.val.TTL = ttl
+			if s.db == db {
+				for _, key := range keys {
+					if key == s.valKey {
+						if seconds <= 0 {
+							s.val.TTL = -1
+						} else {
+							s.val.TTL = ttl
+						}
 					}
 				}
 			}
@@ -1425,18 +1578,36 @@ func (s *session) setTTL(keys []string, seconds int64, done func(error)) {
 
 // createKey parses payload and creates a key of type typ.
 func (s *session) createKey(name, typ, payload string, seconds int64, done func(error)) {
+	if s.closed {
+		done(errSaveObsolete)
+		return
+	}
+	if s.cfg.ReadOnly {
+		done(errReadOnly)
+		return
+	}
+	if s.dbSwitching || s.keyBusy || s.ioBusy {
+		done(localError("Wait for the current transfer or deletion to finish."))
+		return
+	}
+	if seconds > maxTTLSeconds {
+		done(fmt.Errorf("TTL exceeds maximum supported seconds"))
+		return
+	}
 	v, err := parseNewValue(typ, payload)
 	if err != nil {
 		done(err)
 		return
 	}
-	ttl := time.Duration(seconds) * time.Second
-	st := s.store
+	ttl := durationSeconds(seconds)
+	s.keyBusy = true
+	st, db := s.store, s.db
 	go func() {
 		ctx, cancel := st.commandContext()
 		defer cancel()
 		err := st.CreateKey(ctx, name, typ, v, ttl)
 		s.app.update(func() {
+			s.keyBusy = false
 			if s.closed {
 				return
 			}
@@ -1444,11 +1615,15 @@ func (s *session) createKey(name, typ, payload string, seconds int64, done func(
 				done(err)
 				return
 			}
-			s.keys.add(name)
-			s.reveal(name)
-			s.sel.Clear()
-			s.sel.Add(name)
-			s.clearValue()
+			if s.db == db {
+				s.keys.add(name)
+				s.reveal(name)
+				if !s.hasEdits() {
+					s.sel.Clear()
+					s.sel.Add(name)
+					s.clearValue()
+				}
+			}
 			s.setStatus("Created %s", name)
 			done(nil)
 		})
@@ -1519,13 +1694,14 @@ func parseNewValue(typ, payload string) (NewKeyValue, error) {
 	case "zset":
 		scores := map[string]float64{}
 		for _, line := range nonEmptyLines(payload) {
-			member, score, ok := strings.Cut(line, "=")
-			if !ok {
+			idx := strings.LastIndex(line, "=")
+			if idx < 0 {
 				return NewKeyValue{}, fmt.Errorf("zset line %q needs member=score", line)
 			}
-			member = strings.TrimSpace(member)
-			n, err := strconv.ParseFloat(strings.TrimSpace(score), 64)
-			if err != nil || member == "" {
+			member := strings.TrimSpace(line[:idx])
+			score := strings.TrimSpace(line[idx+1:])
+			n, err := strconv.ParseFloat(score, 64)
+			if err != nil || math.IsNaN(n) || math.IsInf(n, 0) || member == "" {
 				return NewKeyValue{}, fmt.Errorf("zset line %q has no score", line)
 			}
 			scores[member] = n

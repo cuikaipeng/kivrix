@@ -20,11 +20,20 @@ Windows、Linux 上以单个原生可执行程序运行。
 界面支持 Metal 加速。项目不依赖 cgo。
 
 Kivrix 的功能设计与使用流程主要参考 [Tiny RDM](https://github.com/tiny-craft/tiny-rdm)，
-整体界面设计与交互主要借鉴 [kero](https://github.com/egoist/kero)，
-并改编了 kero 的部分布局和控件代码。感谢两个项目的作者和贡献者。
-具体来源与许可证说明见[致谢与开源合规](#致谢与开源合规)。
+界面采用 4 套原创桌面主题风格（**精密工作台 Obsidian Bench**、**瑞士编辑风 Atelier Paper**、**模块仪表舱 Bento Command**、**极客矩阵 Terminal Grid**），
+均支持深浅双色与独立的原生布局形态。具体来源与许可证说明见[致谢与开源合规](#致谢与开源合规)。
 
-![Kivrix](docs/images/kivrix.png)
+![Kivrix — 精密工作台](docs/images/kivrix.png)
+
+## 内置 4 套原创主题
+
+Kivrix 内置 4 套独立设计的原生主题，均支持深色 / 浅色双模式与专属布局形态（可在 **设置 → 外观** 或 `Cmd+K` / `Ctrl+K` 命令面板实时切换）：
+
+| **精密工作台 Obsidian Bench**（左侧功能轨 · 底部遥测栏） | **瑞士编辑风 Atelier Paper**（温润纸感 · 右侧键属性抽屉） |
+| :---: | :---: |
+| ![精密工作台 Obsidian Bench](docs/images/theme-obsidian.png) | ![瑞士编辑风 Atelier Paper](docs/images/theme-atelier.png) |
+| **模块仪表舱 Bento Command**（双模块舱 · 底部折叠命令行） | **极客矩阵 Terminal Grid**（2px 技术网格 · 快捷键标签与吞吐曲线） |
+| ![模块仪表舱 Bento Command](docs/images/theme-bento.png) | ![极客矩阵 Terminal Grid](docs/images/theme-terminal.png) |
 
 ## 目录结构
 
@@ -70,7 +79,7 @@ scripts/          集成测试与打包脚本
 | 组件 | 用途 |
 |---|---|
 | [Go 1.27](https://go.dev/) | 语言与标准库 |
-| [MyGo 0.6.2](https://github.com/egoist/mygo) | 自绘 UI、原生窗口、打包与运行时 |
+| [MyGo 0.11.1](https://github.com/egoist/mygo) | 自绘 UI、原生窗口、打包与运行时 |
 | [go-redis 9](https://github.com/redis/go-redis) | Redis 客户端、Sentinel、Cluster |
 | [miniredis](https://github.com/alicebob/miniredis) | 测试用内存 Redis |
 | [Lucide](https://lucide.dev/) | 界面图标 |
@@ -210,8 +219,7 @@ Kivrix 与 Redis Ltd.、Tiny RDM、kero 均无隶属关系。
 - **[MyGo](https://github.com/egoist/mygo)**：MIT，Copyright (c) 2026
   MyGo contributors，原生 UI 框架。
 - **[kero](https://github.com/egoist/kero)**：MIT，Copyright (c) 2026
-  EGOIST。Kivrix 的视觉语言和部分设置/控件实现参考并改编自 kero；
-  MIT 声明保留在
+  EGOIST。早期窗口标题栏与侧栏动效曾参考其 MyGo 实践，MIT 声明保留在
   [`third_party/licenses/kero.txt`](third_party/licenses/kero.txt)。
 - **[Tiny RDM](https://github.com/tiny-craft/tiny-rdm)**：GPL-3.0。仅作为
   产品、功能和 UX 参考，**没有复制 Tiny RDM 的源码、翻译、主题、图片或

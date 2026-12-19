@@ -58,12 +58,37 @@ func proxyConn(ctx context.Context, p ProxyConfig) (net.Conn, error) {
 	return conn, nil
 }
 
+func validateProxyTarget(target string) (string, int, error) {
+	host, portText, err := net.SplitHostPort(target)
+	if err != nil {
+		return "", 0, err
+	}
+	if host == "" {
+		return "", 0, errors.New("empty host")
+	}
+	for i := 0; i < len(host); i++ {
+		if host[i] <= 0x20 || host[i] == 0x7f {
+			return "", 0, errors.New("invalid character in host")
+		}
+	}
+	port, err := strconv.Atoi(portText)
+	if err != nil || port < 1 || port > 65535 {
+		return "", 0, fmt.Errorf("bad port %q", portText)
+	}
+	return host, port, nil
+}
+
 func dialHTTPProxy(ctx context.Context, p ProxyConfig, target string) (net.Conn, error) {
+	host, port, err := validateProxyTarget(target)
+	if err != nil {
+		return nil, fmt.Errorf("proxy: target %q: %w", target, err)
+	}
+	authority := net.JoinHostPort(host, strconv.Itoa(port))
 	conn, err := proxyConn(ctx, p)
 	if err != nil {
 		return nil, err
 	}
-	req := "CONNECT " + target + " HTTP/1.1\r\nHost: " + target + "\r\n"
+	req := "CONNECT " + authority + " HTTP/1.1\r\nHost: " + authority + "\r\n"
 	if p.Username != "" || p.Password != "" {
 		token := base64.StdEncoding.EncodeToString([]byte(p.Username + ":" + p.Password))
 		req += "Proxy-Authorization: Basic " + token + "\r\n"
@@ -134,6 +159,9 @@ func dialSOCKS5(ctx context.Context, p ProxyConfig, target string) (net.Conn, er
 	switch choice[1] {
 	case 0:
 	case 2:
+		if p.Username == "" && p.Password == "" {
+			return fail(errors.New("socks5: server selected unoffered authentication method"))
+		}
 		if len(p.Username) > 255 || len(p.Password) > 255 {
 			return fail(errors.New("socks5: username or password is too long"))
 		}
@@ -148,7 +176,7 @@ func dialSOCKS5(ctx context.Context, p ProxyConfig, target string) (net.Conn, er
 		if _, err := io.ReadFull(conn, status[:]); err != nil {
 			return fail(err)
 		}
-		if status[1] != 0 {
+		if status[0] != 1 || status[1] != 0 {
 			return fail(errors.New("socks5: authentication failed"))
 		}
 	case 0xff:

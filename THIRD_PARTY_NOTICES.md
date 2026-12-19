@@ -12,8 +12,8 @@ into the packaged app's resources.
 
 | Component | License | Use |
 |---|---|---|
-| [MyGo](https://github.com/egoist/mygo) 0.6.2 | MIT | Native Go UI framework, windowing and app packaging; framework menu/control translations in `internal/app/locales/*.json`. |
-| [kero](https://github.com/egoist/kero) | MIT, Copyright (c) 2026 EGOIST | Visual language and some layout/control code adapted: the settings window layout, segmented/pop-up/switch styling, sidebar treatment, background washes and palette structure. The MIT notice is retained in `third_party/licenses/kero.txt`. |
+| [MyGo](https://github.com/egoist/mygo) 0.11.1 | MIT | Native Go UI framework, windowing and app packaging; framework menu/control translations in `internal/app/locales/*.json`. |
+| [kero](https://github.com/egoist/kero) | MIT, Copyright (c) 2026 EGOIST | Referenced for early MyGo window-chrome patterns (the visual language and themes were later replaced by Kivrix's own four themes). The MIT notice is retained in `third_party/licenses/kero.txt`. |
 | [Lucide](https://lucide.dev/) / Feather | ISC and MIT for Feather-derived icons | Interface icons. Both notices, including Cole Bemis's copyright, are in `third_party/licenses/lucide.txt`. |
 
 ## Design/feature references — no code copied
@@ -25,8 +25,8 @@ into the packaged app's resources.
 
 The app icon in `resources/icon.png` is AI-generated project artwork created
 for Kivrix during this project's design work. `docs/images/logo.svg` embeds
-the same artwork with rounded corners for the README. `docs/images/kivrix.png` is a
-screenshot of Kivrix. Project-owned rights in these assets are provided under
+the same artwork with rounded corners for the README. `docs/images/kivrix.png`
+and `docs/images/theme-*.png` are screenshots of Kivrix. Project-owned rights in these assets are provided under
 the root MIT license; depicted third-party icons retain their notices above.
 No Tiny RDM or kero artwork is included. Generated artwork does not establish
 exclusive copyright or trademark clearance.

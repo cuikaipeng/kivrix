@@ -36,12 +36,23 @@ func (o ConnectionOptions) connectionTimeout() time.Duration {
 	return 15 * time.Second
 }
 
+func (o ConnectionOptions) rwTimeout() time.Duration {
+	if o.CommandTimeout > 0 {
+		return time.Duration(o.CommandTimeout) * time.Second
+	}
+	return -1
+}
+
 func (s *Store) commandContext() (context.Context, context.CancelFunc) {
+	return s.commandContextFrom(context.Background())
+}
+
+func (s *Store) commandContextFrom(parent context.Context) (context.Context, context.CancelFunc) {
 	d := 15 * time.Second
 	if s.cfg.CommandTimeout > 0 {
 		d = time.Duration(s.cfg.CommandTimeout) * time.Second
 	}
-	return context.WithTimeout(context.Background(), d)
+	return context.WithTimeout(parent, d)
 }
 
 func (o ConnectionOptions) dbLabel(db int) string {
@@ -94,7 +105,7 @@ func (f *connForm) options() ConnectionOptions {
 			continue
 		}
 		key, value, ok := strings.Cut(line, "=")
-		if !ok {
+		if !ok || strings.TrimSpace(key) == "" {
 			o.DBAliases[-1] = line
 			continue
 		}
@@ -179,9 +190,13 @@ func (f *connForm) applyURL(raw string) error {
 	f.host, f.port = splitAddress(o.Addr)
 	f.user, f.password, f.db = o.Username, o.Password, strconv.Itoa(o.DB)
 	f.clearRedis = o.Password == ""
-	f.tls, f.tlsInsecure = o.TLSConfig != nil, false
+	f.tls, f.tlsInsecure, f.tlsServerName = o.TLSConfig != nil, false, ""
 	if o.TLSConfig != nil {
 		f.tlsServerName = o.TLSConfig.ServerName
+	}
+	if o.Network == "unix" {
+		f.ssh = false
+		f.proxy = "None"
 	}
 	if o.DialTimeout > 0 {
 		f.connectTimeout = strconv.Itoa(int(o.DialTimeout / time.Second))
@@ -265,13 +280,23 @@ func sentinelMasters(cfg ConnConfig) ([]string, error) {
 	var lastErr error
 	for _, addr := range cfg.SentinelAddrs {
 		probe := cfg
-		probe.Mode, probe.Addr, probe.DB = "standalone", addr, 0
+		probe.Mode, probe.Addr, probe.DB, probe.Network = "standalone", addr, 0, "tcp"
 		probe.Username, probe.Password = cfg.SentinelUsername, cfg.SentinelPassword
 		var st Store
 		if lastErr = st.Connect(probe); lastErr != nil {
 			continue
 		}
-		client := redis.NewSentinelClient(&redis.Options{Protocol: 2, Addr: addr, Username: probe.Username, Password: probe.Password, Dialer: st.dial, ContextTimeoutEnabled: true})
+		client := redis.NewSentinelClient(&redis.Options{
+			Protocol:              2,
+			Addr:                  addr,
+			Username:              probe.Username,
+			Password:              probe.Password,
+			Dialer:                st.dial,
+			DialTimeout:           cfg.connectionTimeout(),
+			ReadTimeout:           cfg.rwTimeout(),
+			WriteTimeout:          cfg.rwTimeout(),
+			ContextTimeoutEnabled: true,
+		})
 		ctx, cancel := st.commandContext()
 		masters, err := client.Masters(ctx).Result()
 		cancel()

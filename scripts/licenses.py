@@ -12,7 +12,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parent.parent
 TARGETS = ("darwin/amd64", "darwin/arm64", "linux/amd64", "linux/arm64", "windows/amd64")
-NOTICE_NAME = re.compile(r"^(license|licence|copying|notice|copyright)([._-].*)?$|^.*[._-]license$", re.I)
+NOTICE_NAME = re.compile(r"^(license|licence|unlicense|copying|notice|copyright)([._-].*)?$|^.*[._-]license$", re.I)
 # This old, unused transitive module has no license in its selected revision.
 # Never treat absence of a license as permission to compile or redistribute it.
 UNLICENSED_UNUSED = {"github.com/chzyer/logex@v1.1.10"}
@@ -36,7 +36,7 @@ def require(ok, message):
 
 
 def go(*args, **kwargs):
-    return subprocess.check_output(["go", *args], cwd=kwargs.pop("cwd", ROOT), text=True, **kwargs)
+    return subprocess.check_output(["go", *args], cwd=kwargs.pop("cwd", ROOT), text=True, encoding="utf-8", **kwargs)
 
 
 def module_graph():
@@ -95,7 +95,7 @@ def check_manual_notices(modules):
 
 def check():
     directory = ROOT / "third_party/licenses"
-    manifest = json.loads((directory / "inventory.json").read_text())
+    manifest = json.loads((directory / "inventory.json").read_text(encoding="utf-8"))
     modules = module_graph()
     check_manual_notices(modules)
     selected = {m["Path"]: m["Version"] for m in modules}

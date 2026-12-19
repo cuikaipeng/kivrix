@@ -94,3 +94,56 @@ func TestTightenExistingSecretFilePermissions(t *testing.T) {
 		}
 	}
 }
+
+func TestVaultRollbackOnSaveFailure(t *testing.T) {
+	dir := t.TempDir()
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Set("k1", []byte("v1")); err != nil {
+		t.Fatal(err)
+	}
+	// Exceeding maxVaultBytes must fail and roll back s.items so later writes still work.
+	huge := bytes.Repeat([]byte("a"), maxVaultBytes)
+	if err := s.Set("huge", huge); err == nil {
+		t.Fatal("expected oversized Set to fail")
+	}
+	if _, err := s.Get("huge"); !errors.Is(err, mygo.ErrSecretNotFound) {
+		t.Fatalf("unsaved secret remained in memory: %v", err)
+	}
+	if err := s.Set("k2", []byte("v2")); err != nil {
+		t.Fatalf("subsequent Set failed after rolled-back oversized Set: %v", err)
+	}
+}
+
+func TestVaultMissingKeyDoesNotCreateBogusKey(t *testing.T) {
+	dir := t.TempDir()
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Set("k1", []byte("v1")); err != nil {
+		t.Fatal(err)
+	}
+	keyPath := filepath.Join(dir, "secrets.key")
+	if err := os.Remove(keyPath); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reopened.Get("k1"); err == nil {
+		t.Fatal("expected Get without secrets.key to fail")
+	}
+	if _, err := os.Stat(keyPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("Get created a bogus secrets.key: %v", err)
+	}
+	if err := reopened.Set("k2", []byte("v2")); err == nil {
+		t.Fatal("expected Set on non-empty vault without secrets.key to fail")
+	}
+	if _, err := os.Stat(keyPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("Set created a bogus secrets.key for non-empty vault: %v", err)
+	}
+}

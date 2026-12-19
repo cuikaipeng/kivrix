@@ -5,18 +5,22 @@ package app
 // sorted sets, and id/fields objects for streams.
 
 import (
+	"bytes"
 	"context"
 	"encoding/csv"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
 )
+
+const maxTTLSeconds = math.MaxInt64 / int64(time.Second)
 
 var csvHeader = []string{"key", "type", "ttl", "value"}
 
@@ -72,7 +76,10 @@ func encodeCSVValue(v Value) (string, error) {
 	case "zset":
 		out := make([]csvZSet, 0, len(v.Pairs))
 		for _, p := range v.Pairs {
-			score, _ := strconv.ParseFloat(p[1], 64)
+			score, err := strconv.ParseFloat(p[1], 64)
+			if err != nil || math.IsNaN(score) || math.IsInf(score, 0) {
+				return "", fmt.Errorf("invalid zset score %q", p[1])
+			}
 			out = append(out, csvZSet{Member: p[0], Score: score})
 		}
 		b, err := json.Marshal(out)
@@ -93,35 +100,59 @@ func encodeCSVValue(v Value) (string, error) {
 	}
 }
 
+func csvScalarString(v any) string {
+	switch x := v.(type) {
+	case nil:
+		return ""
+	case string:
+		return x
+	case json.Number:
+		return x.String()
+	case bool:
+		return strconv.FormatBool(x)
+	default:
+		b, err := json.Marshal(x)
+		if err == nil {
+			return string(b)
+		}
+		return fmt.Sprint(x)
+	}
+}
+
 func decodeCSVValue(typ, value string) (NewKeyValue, error) {
+	var out NewKeyValue
 	switch typ {
 	case "string":
-		return NewKeyValue{String: value}, nil
+		out = NewKeyValue{String: value}
 	case "json":
 		if !json.Valid([]byte(value)) {
 			return NewKeyValue{}, errors.New("value is not valid JSON")
 		}
-		return NewKeyValue{String: value}, nil
+		out = NewKeyValue{String: value}
 	case "hash":
 		var m map[string]any
-		if err := json.Unmarshal([]byte(value), &m); err != nil {
+		dec := json.NewDecoder(bytes.NewReader([]byte(value)))
+		dec.UseNumber()
+		if err := dec.Decode(&m); err != nil {
 			return NewKeyValue{}, fmt.Errorf("hash value: %w", err)
 		}
 		fields := make(map[string]string, len(m))
 		for k, v := range m {
-			fields[k] = fmt.Sprint(v)
+			fields[k] = csvScalarString(v)
 		}
-		return NewKeyValue{Fields: fields}, nil
+		out = NewKeyValue{Fields: fields}
 	case "list", "set":
 		var raw []any
-		if err := json.Unmarshal([]byte(value), &raw); err != nil {
+		dec := json.NewDecoder(bytes.NewReader([]byte(value)))
+		dec.UseNumber()
+		if err := dec.Decode(&raw); err != nil {
 			return NewKeyValue{}, fmt.Errorf("%s value: %w", typ, err)
 		}
 		items := make([]string, len(raw))
 		for i, v := range raw {
-			items[i] = fmt.Sprint(v)
+			items[i] = csvScalarString(v)
 		}
-		return NewKeyValue{Items: items}, nil
+		out = NewKeyValue{Items: items}
 	case "zset":
 		var raw []csvZSet
 		if err := json.Unmarshal([]byte(value), &raw); err != nil {
@@ -129,26 +160,33 @@ func decodeCSVValue(typ, value string) (NewKeyValue, error) {
 		}
 		scores := make(map[string]float64, len(raw))
 		for _, z := range raw {
+			if math.IsNaN(z.Score) || math.IsInf(z.Score, 0) {
+				return NewKeyValue{}, fmt.Errorf("zset value: invalid score for %q", z.Member)
+			}
 			scores[z.Member] = z.Score
 		}
-		return NewKeyValue{Scores: scores}, nil
+		out = NewKeyValue{Scores: scores}
 	case "stream":
 		var raw []csvStream
 		if err := json.Unmarshal([]byte(value), &raw); err != nil {
 			return NewKeyValue{}, fmt.Errorf("stream value: %w", err)
 		}
-		out := make([]StreamEntry, 0, len(raw))
+		entries := make([]StreamEntry, 0, len(raw))
 		for _, e := range raw {
 			entry := StreamEntry{ID: e.ID}
 			for field, v := range e.Fields {
 				entry.Fields = append(entry.Fields, [2]string{field, v})
 			}
-			out = append(out, entry)
+			entries = append(entries, entry)
 		}
-		return NewKeyValue{Stream: out}, nil
+		out = NewKeyValue{Stream: entries}
 	default:
 		return NewKeyValue{}, fmt.Errorf("unsupported type %q", typ)
 	}
+	if err := validateNewKeyValue(typ, out); err != nil {
+		return NewKeyValue{}, err
+	}
+	return out, nil
 }
 
 // exportSessionCSVWithTTL writes keys as CSV and reports how many were skipped.
@@ -182,6 +220,11 @@ func exportSessionCSVWithTTL(ctx context.Context, st *Store, path string, keys [
 			return exported, skipped, err
 		}
 		v, err := st.ExportValue(ctx, key)
+		if err != nil && ctx.Err() != nil {
+			w.Flush()
+			f.Close()
+			return exported, skipped, ctx.Err()
+		}
 		if err == nil {
 			var value string
 			value, err = encodeCSVValue(v)
@@ -189,6 +232,9 @@ func exportSessionCSVWithTTL(ctx context.Context, st *Store, path string, keys [
 				ttl := int64(-1)
 				if includeTTL && v.TTL >= 0 {
 					ttl = int64(v.TTL / time.Second)
+					if ttl == 0 {
+						ttl = 1
+					}
 				}
 				err = w.Write([]string{key, v.Type, strconv.FormatInt(ttl, 10), value})
 			}
@@ -203,11 +249,15 @@ func exportSessionCSVWithTTL(ctx context.Context, st *Store, path string, keys [
 		exported++
 	}
 	w.Flush()
-	if err := w.Error(); err != nil && firstErr == nil {
-		firstErr = err
+	var fileErr error
+	if err := w.Error(); err != nil {
+		fileErr = err
 	}
-	if err := f.Close(); err != nil && firstErr == nil {
-		firstErr = err
+	if err := f.Close(); err != nil && fileErr == nil {
+		fileErr = err
+	}
+	if fileErr != nil {
+		return exported, skipped, fileErr
 	}
 	return exported, skipped, firstErr
 }
@@ -324,7 +374,7 @@ func importSessionCSVWithOptions(ctx context.Context, st *Store, path string, op
 		ttl := int64(-1)
 		if text := strings.TrimSpace(get("ttl")); text != "" {
 			ttl, err = strconv.ParseInt(text, 10, 64)
-			if err != nil || ttl < -1 {
+			if err != nil || ttl < -1 || ttl > maxTTLSeconds {
 				skipped++
 				if firstErr == nil {
 					firstErr = fmt.Errorf("row %d: bad TTL %q", row, text)
@@ -346,30 +396,32 @@ func importSessionCSVWithOptions(ctx context.Context, st *Store, path string, op
 			}
 			continue
 		}
-		if conn := st.client; conn != nil {
-			exists, xerr := conn.Exists(ctx, key).Result()
-			if xerr != nil {
-				skipped++
-				if firstErr == nil {
-					firstErr = fmt.Errorf("row %d key %q: %w", row, key, xerr)
-				}
-				continue
-			}
-			if exists > 0 {
-				if opts.Conflict == "skip" {
-					skipped++
-					continue
-				}
-				if _, derr := st.DeleteKeys(ctx, key); derr != nil {
+		if opts.Conflict == "overwrite" {
+			err = st.ReplaceKey(ctx, key, typ, v, durationSeconds(ttl))
+		} else {
+			if conn := st.client; conn != nil {
+				exists, xerr := conn.Exists(ctx, key).Result()
+				if xerr != nil {
+					if ctx.Err() != nil {
+						return imported, skipped, ctx.Err()
+					}
 					skipped++
 					if firstErr == nil {
-						firstErr = fmt.Errorf("row %d key %q: %w", row, key, derr)
+						firstErr = fmt.Errorf("row %d key %q: %w", row, key, xerr)
 					}
 					continue
 				}
+				if exists > 0 {
+					skipped++
+					continue
+				}
 			}
+			err = st.CreateKey(ctx, key, typ, v, durationSeconds(ttl))
 		}
-		if err := st.CreateKey(ctx, key, typ, v, durationSeconds(ttl)); err != nil {
+		if err != nil {
+			if ctx.Err() != nil {
+				return imported, skipped, ctx.Err()
+			}
 			skipped++
 			if firstErr == nil {
 				firstErr = fmt.Errorf("row %d key %q: %w", row, key, err)
@@ -384,6 +436,9 @@ func importSessionCSVWithOptions(ctx context.Context, st *Store, path string, op
 func durationSeconds(ttl int64) time.Duration {
 	if ttl <= 0 {
 		return 0
+	}
+	if ttl > maxTTLSeconds {
+		ttl = maxTTLSeconds
 	}
 	return time.Duration(ttl) * time.Second
 }

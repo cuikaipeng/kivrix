@@ -42,6 +42,7 @@ func (a *App) openProfile(id string, after func(*session)) {
 	a.active = -1
 	a.stopOtherLive(-1)
 	a.selProfile = p.ID
+	a.syncConnIndex()
 	a.fillConnForm(p)
 	a.afterConnect = after
 	a.connectSelected()

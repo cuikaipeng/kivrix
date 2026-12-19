@@ -5,7 +5,6 @@ package app
 
 import (
 	"encoding/json"
-	"fmt"
 	"strings"
 
 	"github.com/egoist/mygo"
@@ -27,7 +26,7 @@ func decodeProfiles(data []byte) ([]Profile, error) {
 	}
 	var list []Profile
 	if err := json.Unmarshal(data, &list); err != nil {
-		return nil, fmt.Errorf("not a Kivrix connection file: %w", err)
+		return nil, localError("not a Kivrix connection file: %w", err)
 	}
 	return list, nil
 }
@@ -139,13 +138,13 @@ func (a *App) importProfiles() {
 				old[p.ID] = true
 			}
 			profiles, added, skipped := importProfileList(a.profiles, imported)
-			a.profiles = profiles
-			if a.profilesPath != "" {
-				if err := saveProfiles(a.profilesPath, a.profiles); err != nil {
+			if added > 0 && a.profilesPath != "" {
+				if err := saveProfiles(a.profilesPath, profiles); err != nil {
 					a.setStatusErr(err)
 					return
 				}
 			}
+			a.profiles = profiles
 			a.setStatus("Imported %d connections · skipped %d · enter passwords again", added, skipped)
 			if added > 0 {
 				for i, p := range a.profiles {
@@ -156,6 +155,8 @@ func (a *App) importProfiles() {
 						break
 					}
 				}
+			} else {
+				a.syncConnIndex()
 			}
 		})
 	}()

@@ -229,7 +229,7 @@ connection menu, or the native application menu. A new version appears in
 the main window's top-right corner. Checks only fetch release metadata;
 downloads require a click.
 
-The app uses the [MyGo updater](https://github.com/egoist/mygo/blob/v0.6.2/docs/updates.md),
+The app uses the [MyGo updater](https://github.com/egoist/mygo/blob/v0.11.1/docs/updates.md),
 as [Kero](https://github.com/egoist/kero) does. It downloads the platform's
 archive, verifies its signed SHA-256 digest, and prepares the replacement
 in place. HTTPS redirects cannot downgrade to HTTP. The running process

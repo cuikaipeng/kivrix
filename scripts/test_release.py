@@ -144,6 +144,20 @@ class ReleaseTests(unittest.TestCase):
                     with self.assertRaises(urllib.error.HTTPError):
                         release.guard("v0.2.0")
 
+    def test_copy_ignore_does_not_drop_nested_dirs_sharing_output_name(self):
+        # Reproduces `--out kivrix` or `--out app` matching cmd/kivrix or internal/app.
+        (self.root / "cmd/kivrix").mkdir(parents=True)
+        (self.root / "cmd/kivrix/main.go").write_text("package main\n")
+        (self.root / "kivrix").mkdir()
+        (self.root / "kivrix/out.bin").write_text("artifact")
+
+        output = (self.root / "kivrix").resolve()
+        dest = Path(tempfile.mkdtemp()) / "src"
+        self.addCleanup(lambda: release.shutil.rmtree(dest.parent, ignore_errors=True))
+        release.shutil.copytree(self.root, dest, ignore=release.snapshot_ignore(self.root, output))
+        self.assertTrue((dest / "cmd/kivrix/main.go").is_file())
+        self.assertFalse((dest / "kivrix").exists())
+
 
 if __name__ == "__main__":
     unittest.main()

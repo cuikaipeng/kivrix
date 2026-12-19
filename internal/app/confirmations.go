@@ -37,8 +37,8 @@ func (a *App) viewDeleteConfirmation(c *ui.Context) {
 		message = a.tr("Every key in this database will be deleted. This cannot be undone.")
 		phrase = fmt.Sprintf("db%d", s.db)
 	case p.namespace:
-		title = a.tr("Delete namespace “%s”?", p.path)
-		message = a.tr("Every key whose name starts with “%s” on the server will be deleted. This cannot be undone.", s.namespacePrefix(p.path))
+		title = a.tr("Delete namespace “%s”?", displayKey(p.path))
+		message = a.tr("Every key whose name starts with “%s” on the server will be deleted. This cannot be undone.", displayKey(s.namespacePrefix(p.path)))
 		phrase = "DELETE"
 	case len(p.keys) > 1:
 		title = a.tr("Delete %d keys?", len(p.keys))

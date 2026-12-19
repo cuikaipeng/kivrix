@@ -210,6 +210,8 @@ func (f *connForm) mergeSecrets(base SecretSet) SecretSet {
 func (a *App) fillConnForm(p Profile) {
 	a.masterDiscoveryID++
 	a.form.discovering = false
+	a.connTestGen++
+	a.connTesting = false
 	a.form.fill(p)
 	a.form.showAdvanced = p.Group != "" || p.SSH.Enabled || p.Proxy.Type != "" && p.Proxy.Type != "none" || p.Network == "unix"
 	a.connTestResult = message{}
@@ -438,19 +440,28 @@ func (a *App) viewConnSidebar(c *ui.Context, pal *palette) {
 		})
 		return
 	}
+	var pendingAction func()
+	deferAction := func(fn func()) {
+		if pendingAction == nil {
+			pendingAction = fn
+		}
+	}
 	ui.Scroll(c).Grow(1).TrackScroll(&a.connScroll).Children(func() {
 		ui.Column(c).Padding(6).Gap(2).Children(func() {
 			for _, g := range groups {
-				a.connGroupRow(c, pal, g.name, len(g.profiles))
+				a.connGroupRow(c, pal, g.name, len(g.profiles), deferAction)
 				if a.connCollapsed[g.name] {
 					continue
 				}
 				for _, i := range g.profiles {
-					a.connProfileRow(c, pal, i)
+					a.connProfileRow(c, pal, i, deferAction)
 				}
 			}
 		})
 	})
+	if pendingAction != nil {
+		pendingAction()
+	}
 }
 
 // connGroup is a group of saved connections, with their profile indexes.
@@ -508,6 +519,21 @@ func groupLabel(group string) string {
 	return group
 }
 
+// syncConnIndex updates connSel to match selProfile after a.profiles is sorted or mutated.
+func (a *App) syncConnIndex() {
+	if a.selProfile == "" {
+		a.connSel = -1
+		return
+	}
+	for i, p := range a.profiles {
+		if p.ID == a.selProfile {
+			a.connSel = i
+			return
+		}
+	}
+	a.connSel = -1
+}
+
 // syncConnSelection keeps the form in step with connSel, including tests
 // and screens that select a profile without a pointer-bound list.
 func (a *App) syncConnSelection() {
@@ -534,9 +560,9 @@ func (a *App) syncConnSelection() {
 	a.form.reset()
 }
 
-func (a *App) connGroupRow(c *ui.Context, pal *palette, group string, count int) {
+func (a *App) connGroupRow(c *ui.Context, pal *palette, group string, count int, deferAction func(func())) {
 	open := !a.connCollapsed[group]
-	r := ui.Row(c.Key("conn-group-"+group)).Height(28).Padding(6, 7).Gap(4).Radius(6).
+	r := ui.Row(c.Key("conn-group-"+group)).Height(28).Padding(6, 7).Gap(4).Radius(pal.controlRadius).
 		AlignItems(ui.Center).FocusRing(false)
 	if r.Hovered() {
 		r.Background(pal.rowHover)
@@ -548,43 +574,47 @@ func (a *App) connGroupRow(c *ui.Context, pal *palette, group string, count int)
 		}
 		ui.Icon(c, icon).Size(12, 12).TextColor(pal.faint)
 		ui.Icon(c, iconFolder).Size(13, 13).TextColor(pal.muted)
-		ui.Text(c, a.tr(groupLabel(group))).FontSize(11.5).FontWeight(600).TextColor(pal.muted).
+		label := group
+		if label == "" {
+			label = a.tr("Ungrouped")
+		}
+		ui.Text(c, label).FontSize(11.5).FontWeight(600).TextColor(pal.muted).
 			Grow(1).SingleLine().Ellipsis("…")
-		ui.Textf(c, "%d", count).FontSize(11).FontWeight(600).TextColor(pal.faint).Padding(1, 4).
-			Radius(4).Background(pal.chip)
+		ui.Textf(c, "%d", count).Font("monospace").FontSize(10.5).FontWeight(600).TextColor(pal.faint).Padding(1, 4).
+			Radius(pal.badgeRadius).Background(pal.chip)
 	})
 	if r.Clicked() {
 		a.connCollapsed[group] = !a.connCollapsed[group]
 	}
 	r.ContextMenu(func(m *ui.Menu) {
 		if m.Item(a.tr("Move up")).Chosen() {
-			a.moveGroup(group, -1)
+			deferAction(func() { a.moveGroup(group, -1) })
 		}
 		if m.Item(a.tr("Move down")).Chosen() {
-			a.moveGroup(group, 1)
+			deferAction(func() { a.moveGroup(group, 1) })
 		}
 		if m.Item(a.tr("Rename group…")).Chosen() {
-			a.openGroupRename(group)
+			deferAction(func() { a.openGroupRename(group) })
 		}
 		if m.Item(a.tr("Delete group")).Chosen() {
-			a.deleteGroup(group)
+			deferAction(func() { a.deleteGroup(group) })
 		}
 	})
 }
 
-func (a *App) connProfileRow(c *ui.Context, pal *palette, index int) {
+func (a *App) connProfileRow(c *ui.Context, pal *palette, index int, deferAction func(func())) {
 	p := a.profiles[index]
 	selected := a.selProfile == p.ID
-	r := ui.Row(c.Key("conn-" + p.ID)).Height(54).Padding(8).Gap(9).Radius(8).
+	r := ui.Row(c.Key("conn-" + p.ID)).Height(54).Padding(8).Gap(9).Radius(pal.controlRadius).
 		AlignItems(ui.Center).FocusRing(false)
 	switch {
 	case selected:
-		chosen(r, pal)
+		selectedRow(r, pal)
 	case r.Hovered():
 		r.Background(pal.rowHover)
 	}
 	r.Children(func() {
-		ui.Box(c).Size(28, 28).Radius(8).Background(pal.chip).Center().Children(func() {
+		ui.Box(c).Size(28, 28).Radius(pal.controlRadius).Background(pal.chip).Border(1, pal.divider).Center().Children(func() {
 			color := pal.muted
 			if p.Color != "" && p.Color != "Default" {
 				color = accentColor(p.Color, pal.dark)
@@ -638,17 +668,18 @@ func (a *App) connProfileRow(c *ui.Context, pal *palette, index int) {
 		a.connectSelected()
 	}
 	r.ContextMenu(func(m *ui.Menu) {
+		id := p.ID
 		if m.Item(a.tr("Move up")).Chosen() {
-			a.moveProfile(p.ID, -1)
+			deferAction(func() { a.moveProfile(id, -1) })
 		}
 		if m.Item(a.tr("Move down")).Chosen() {
-			a.moveProfile(p.ID, 1)
+			deferAction(func() { a.moveProfile(id, 1) })
 		}
 		if m.Item(a.tr("Duplicate")).Chosen() {
-			a.duplicateProfile(p.ID)
+			deferAction(func() { a.duplicateProfile(id) })
 		}
 		if m.Item(a.tr("Delete")).Chosen() {
-			a.askDeleteProfile(p.ID)
+			deferAction(func() { a.askDeleteProfile(id) })
 		}
 	})
 }
@@ -703,6 +734,8 @@ func (a *App) viewConnCard(c *ui.Context, pal *palette) {
 // newConnection clears the editor for a profile that does not exist yet.
 func (a *App) newConnection() {
 	a.masterDiscoveryID++
+	a.connTestGen++
+	a.connTesting = false
 	a.selProfile = ""
 	a.form.reset()
 	a.connErr = message{}
@@ -962,6 +995,7 @@ func (a *App) saveProfile() {
 		return
 	}
 	a.selProfile = p.ID
+	a.syncConnIndex()
 	secrets, err := a.profileSecrets(p)
 	if err != nil {
 		if !a.form.hasSecretInput() {
@@ -993,6 +1027,7 @@ found:
 	a.prefs.Groups = a.groupNames()
 	a.savePrefs()
 	sortProfiles(a.profiles)
+	a.syncConnIndex()
 	if a.profilesPath != "" {
 		return saveProfiles(a.profilesPath, a.profiles)
 	}
@@ -1071,11 +1106,16 @@ func (a *App) testConnection() {
 	cfg := p.config(secrets)
 	a.connErr = message{}
 	a.connTesting = true
+	a.connTestGen++
+	gen, profile := a.connTestGen, a.selProfile
 	a.connTestResult = message{}
 	a.connTestErr = false
 	go func() {
 		info, err := testConn(cfg)
 		a.update(func() {
+			if a.closed || gen != a.connTestGen || a.selProfile != profile {
+				return
+			}
 			a.connTesting = false
 			if err != nil {
 				a.connTestResult = msg("Test failed: %s", err)
@@ -1093,6 +1133,9 @@ func (a *App) testConnection() {
 }
 
 func (a *App) connectSelected() {
+	if a.connConnecting {
+		return
+	}
 	p := a.form.profile(a.selProfile)
 	if msg := validateProfile(p); msg != "" {
 		a.afterConnect = nil

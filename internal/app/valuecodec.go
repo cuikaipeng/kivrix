@@ -31,12 +31,13 @@ import (
 // or preferences cannot change how an in-flight save encodes its contents.
 type valueCodec struct {
 	format, decode, decoder, encoder string
+	jsonTarget                       bool
 }
 
 func (s *session) valueCodec() valueCodec {
 	decode, command := s.decodeCommand()
 	d, _ := s.currentCustomDecoder()
-	return valueCodec{s.valFormat, decode, command, d.EncodeCommand}
+	return valueCodec{format: s.valFormat, decode: decode, decoder: command, encoder: d.EncodeCommand, jsonTarget: s.val.Type == "json"}
 }
 
 func (c valueCodec) editable() bool {
@@ -57,6 +58,7 @@ func (a *App) prepareRowValue(s *session) {
 		raw = r.member
 	}
 	a.row.loading = true
+	a.row.loadFailed = false
 	ctx, cancel := context.WithCancel(context.Background())
 	a.rowCancel = cancel
 	go func() {
@@ -71,9 +73,11 @@ func (a *App) prepareRowValue(s *session) {
 			}
 			a.row.loading = false
 			if err != nil {
+				a.row.loadFailed = true
 				a.row.err = err.Error()
 				return
 			}
+			a.row.loadFailed = false
 			a.row.codec = resolved
 			if r.typ == "set" || r.typ == "zset" {
 				a.row.member = text
@@ -117,14 +121,7 @@ func (c valueCodec) openContext(ctx context.Context, raw string) (string, valueC
 		return "", c, err
 	}
 	if c.format == "Auto" {
-		c.format = "Raw"
-		if json.Valid(b) {
-			c.format = "JSON"
-		} else if strings.HasPrefix(strings.TrimSpace(string(b)), "<") {
-			c.format = "XML"
-		} else if !utf8.Valid(b) {
-			c.format = "Hex"
-		}
+		c.format = detectFormat(b)
 	}
 	// The display formatter truncates previews. An editable buffer must never
 	// contain that truncation marker, since saving it would destroy data.
@@ -132,7 +129,7 @@ func (c valueCodec) openContext(ctx context.Context, raw string) (string, valueC
 	if c.format != "Raw" && c.format != "" {
 		limit = maxFormatBytes
 	}
-	if c.format == "BitSet" {
+	if c.format == "BitSet" || c.format == "Binary" {
 		limit = maxBitSetBytes
 	}
 	if len(b) > limit {
@@ -186,8 +183,15 @@ func (c valueCodec) save(text string) ([]byte, error) {
 		}
 		b = out.Bytes()
 	case "YAML":
-		if _, err := decodeYAML(b); err != nil {
+		v, err := decodeYAML(b)
+		if err != nil {
 			return nil, err
+		}
+		if c.decode == "Msgpack" || c.decode == "PHP" || c.decode == "Pickle" || c.jsonTarget {
+			b, err = json.Marshal(normalizeJSON(v))
+			if err != nil {
+				return nil, err
+			}
 		}
 	case "XML":
 		d := xml.NewDecoder(bytes.NewReader(b))
@@ -245,7 +249,7 @@ func encodeValue(b []byte, decode, command string) ([]byte, error) {
 		}
 		for _, python := range []string{"python3", "python"} {
 			if _, err := exec.LookPath(python); err == nil {
-				return runCustomDecoder(python+` -c 'import json,pickle,sys; sys.stdout.buffer.write(pickle.dumps(json.load(sys.stdin)))'`, b)
+				return runCustomDecoder(python+` -c 'import json,pickle,sys; sys.stdout.buffer.write(pickle.dumps(json.load(sys.stdin.buffer)))'`, b)
 			}
 		}
 		return nil, errors.New("Python is required to encode Pickle values")
@@ -338,7 +342,10 @@ func detectDecode(raw string) string {
 		candidates = append(candidates, "PHP")
 	}
 	if !utf8.Valid(b) {
-		candidates = append(candidates, "Msgpack", "Deflate", "Brotli")
+		if len(b) >= 2 {
+			candidates = append(candidates, "Msgpack")
+		}
+		candidates = append(candidates, "Deflate", "Brotli")
 	}
 	if len(raw) >= 4 && len(raw)%4 == 0 {
 		candidates = append(candidates, "Base64")
@@ -401,17 +408,7 @@ func (s *session) formattedCellValue(raw string) string {
 		if ctx.Err() != nil {
 			return
 		}
-		var text string
-		var err error
-		if codec.decode == "Custom" {
-			var out []byte
-			out, err = runCustomDecoderContext(ctx, codec.decoder, []byte(raw))
-			if err == nil {
-				text, err = formatValue(string(out), codec.format, "None")
-			}
-		} else {
-			text, err = formatValueCustom(raw, codec.format, codec.decode, "")
-		}
+		text, err := formatValueCustomContext(ctx, raw, codec.format, codec.decode, codec.decoder)
 		if err != nil {
 			text = "⚠ " + err.Error()
 		}

@@ -7,27 +7,25 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/editor"
 )
 
 func TestPreferencesPersistence(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "preferences.json")
 	p, err := loadPreferences(path)
-	if err != nil || p.Theme != "System" || p.Language != "system" || p.DefaultFormat != "Raw" ||
-		p.Background != "Petal" || !p.translucent() || p.BackgroundTransparency != 40 || p.Startup != "Connection list" {
+	if err != nil || p.Theme != "System" || p.Style != string(styleObsidian) || p.Language != "system" || p.DefaultFormat != "Raw" ||
+		p.Startup != "Connection list" {
 		t.Fatalf("defaults %+v %v", p, err)
 	}
-	p.Theme, p.Language, p.DefaultFormat, p.DefaultDecode, p.CheckUpdates = "Dark", "简体中文", "JSON", "Base64", true
-	p.Background, p.Vibrancy = "Meadow", boolPtr(false)
-	p.BackgroundTransparency = 75
+	p.Theme, p.Style, p.Language, p.DefaultFormat, p.DefaultDecode, p.CheckUpdates = "Dark", string(styleAtelier), "简体中文", "JSON", "Base64", true
 	p.Startup, p.LastProfile, p.LastDB = "Last session", "p1", 3
 	p.CustomDecoders = []CustomDecoder{{Name: "Cat", Command: "cat"}}
 	if err := savePreferences(path, p); err != nil {
 		t.Fatal(err)
 	}
 	got, err := loadPreferences(path)
-	if err != nil || got.Theme != "Dark" || got.Language != "zh-Hans" || got.DefaultFormat != "JSON" ||
-		!got.CheckUpdates || got.Background != "Meadow" || got.translucent() || got.BackgroundTransparency != 75 ||
-		got.Startup != "Last session" || got.LastProfile != "p1" || got.LastDB != 3 ||
+	if err != nil || got.Theme != "Dark" || got.Style != string(styleAtelier) || got.Language != "zh-Hans" || got.DefaultFormat != "JSON" ||
+		!got.CheckUpdates || got.Startup != "Last session" || got.LastProfile != "p1" || got.LastDB != 3 ||
 		len(got.CustomDecoders) != 1 || got.CustomDecoders[0].Name != "Cat" {
 		t.Fatalf("loaded %+v %v", got, err)
 	}
@@ -37,16 +35,16 @@ func TestPreferencesPersistence(t *testing.T) {
 	}
 }
 
-func TestBackgroundTransparencyMigration(t *testing.T) {
+func TestStylePreferenceMigrationAndSelection(t *testing.T) {
 	for _, tc := range []struct {
 		json string
-		want float64
+		want string
 	}{
-		{`{"vibrancy":true}`, 40}, // existing preferences without the new field
-		{`{"backgroundTransparency":0}`, 0},
-		{`{"backgroundTransparency":100}`, 100},
-		{`{"backgroundTransparency":-1}`, 40},
-		{`{"backgroundTransparency":101}`, 40},
+		{`{"background":"Petal","vibrancy":true,"backgroundTransparency":40}`, string(styleObsidian)},
+		{`{"style":"Atelier"}`, string(styleAtelier)},
+		{`{"style":"Bento"}`, string(styleBento)},
+		{`{"style":"Terminal"}`, string(styleTerminal)},
+		{`{"style":"unknown-theme"}`, string(styleObsidian)},
 	} {
 		t.Run(tc.json, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "preferences.json")
@@ -54,111 +52,118 @@ func TestBackgroundTransparencyMigration(t *testing.T) {
 				t.Fatal(err)
 			}
 			p, err := loadPreferences(path)
-			if err != nil || p.BackgroundTransparency != tc.want {
-				t.Fatalf("loaded transparency %g, want %g: %v", p.BackgroundTransparency, tc.want, err)
+			if err != nil || p.Style != tc.want {
+				t.Fatalf("loaded style %q, want %q: %v", p.Style, tc.want, err)
 			}
 			if err := savePreferences(path, p); err != nil {
 				t.Fatal(err)
 			}
 			p, err = loadPreferences(path)
-			if err != nil || p.BackgroundTransparency != tc.want {
-				t.Fatalf("saved transparency %g, want %g: %v", p.BackgroundTransparency, tc.want, err)
+			if err != nil || p.Style != tc.want {
+				t.Fatalf("saved style %q, want %q: %v", p.Style, tc.want, err)
 			}
 		})
 	}
 }
 
-func TestBackgroundTransparencySlider(t *testing.T) {
+func TestAllFourThemesRenderAndSwitch(t *testing.T) {
 	h := newUIFlow(t)
 	h.a.prefsOpen, h.a.prefsTab = true, settingsAppearance
-	h.ui = ui.NewTester(h.a.settingsView, 700, 480)
-	h.ui.SetVibrancy(true)
-	percent, ok := h.ui.Find("40%")
-	if !ok {
-		t.Fatal("missing transparency percentage")
+	st := ui.NewTester(h.a.settingsView, 820, 620)
+	for _, spec := range themeStyles {
+		if err := st.Click(spec.name); err != nil {
+			t.Fatalf("click %s: %v", spec.name, err)
+		}
+		st.Frame()
+		if h.a.prefs.Style != string(spec.id) {
+			t.Fatalf("style=%q, want %q", h.a.prefs.Style, spec.id)
+		}
+		saved, err := loadPreferences(h.a.prefsPath)
+		if err != nil || saved.Style != string(spec.id) {
+			t.Fatalf("saved style=%q, want %q: %v", saved.Style, spec.id, err)
+		}
 	}
-	// The track ends just before the percentage; the caption has the same
-	// accessible name as the slider, so click the visible track directly.
-	x, y := percent.X-24, percent.Y+percent.H/2
-	h.ui.Press(x, y)
-	h.ui.Move(x-50, y)
-	h.ui.Release(x-50, y)
-	h.ui.Key(0, ui.KeyEnd)
-	h.ui.Key(0, ui.KeyLeft)
-	for range 3 {
-		h.ui.Frame()
-	}
-	if h.a.prefs.BackgroundTransparency != 99 || !h.ui.HasText("99%") {
-		t.Fatalf("slider did not retain its keyboard edit: %g", h.a.prefs.BackgroundTransparency)
-	}
-	h.wait("transparency saved", func() bool { return h.a.prefsSaveTimer == nil })
-	saved, err := loadPreferences(h.a.prefsPath)
-	if err != nil || saved.BackgroundTransparency != 99 {
-		t.Fatalf("saved transparency %g: %v", saved.BackgroundTransparency, err)
-	}
-	h.click("Translucent window")
-	h.ui.ClickAt(x, y)
-	h.ui.Key(0, ui.KeyHome)
-	if h.a.prefs.BackgroundTransparency != 99 {
-		t.Fatal("disabled slider changed the retained transparency")
-	}
-	h.click("Translucent window")
-	h.a.prefsTab = settingsGeneral
-	h.ui.Frame()
-	h.a.prefsTab = settingsAppearance
-	h.ui.Frame()
-	if !h.ui.HasText("99%") {
-		t.Fatal("returning to Appearance reset the transparency")
-	}
-	h.ui.ClickAt(x, y)
-	h.ui.Key(0, ui.KeyHome)
-	h.wait("zero transparency saved", func() bool { return h.a.prefsSaveTimer == nil })
-	saved, err = loadPreferences(h.a.prefsPath)
-	if err != nil || saved.BackgroundTransparency != 0 {
-		t.Fatalf("saved zero transparency %g: %v", saved.BackgroundTransparency, err)
-	}
-	h.ui.Move(0, 0)
-	h.ui.Advance(time.Second)
-	if h.ui.FramePending() {
-		t.Fatal("slider keeps repainting while idle")
-	}
-}
 
-func TestWindowBackgroundTransparency(t *testing.T) {
+	// Render main window + settings across all 4 styles in both light and dark modes,
+	// exercising Atelier's right metadata drawer, Bento's companion CLI drawer,
+	// Obsidian's activity rail, and Terminal's numbered grid panes.
 	a := newApp()
-	a.prefsOpen, a.prefsTab = true, settingsAppearance
-	for _, view := range []struct {
-		name string
-		fn   func(*ui.Context)
-	}{
-		{"main", a.view}, {"settings", a.settingsView},
-	} {
-		t.Run(view.name, func(t *testing.T) {
-			tt := ui.NewTester(view.fn, 820, 620)
-			for _, dark := range []bool{false, true} {
-				tt.SetDark(dark)
-				for _, tc := range []struct {
-					transparency float64
-					material, on bool
-					alpha        uint8
-				}{
-					{0, true, true, 255}, {40, true, true, 179}, {100, true, true, 64},
-					{100, false, true, 255}, {100, true, false, 255},
-				} {
-					a.prefs.BackgroundTransparency, *a.prefs.Vibrancy = tc.transparency, tc.on
-					tt.SetVibrancy(tc.material)
-					img := tt.Image()
-					if got := img.RGBAAt(2, 300).A; got != tc.alpha {
-						t.Fatalf("dark=%t transparency=%g material=%t on=%t: background alpha=%d, want %d",
-							dark, tc.transparency, tc.material, tc.on, got, tc.alpha)
-					}
-					if got := img.RGBAAt(810, 300).A; got != 255 {
-						t.Fatalf("content card became transparent: alpha=%d", got)
-					}
+	s := testSession(a, ConnConfig{
+		Addr:              "10.42.0.18:6379",
+		ConnectionOptions: ConnectionOptions{Environment: "Production"},
+	})
+	s.info = "Redis 8.12.2"
+	for _, k := range []string{"user:session:9041", "user:profile:9041", "order:cart:2026", "rate:limit:api", "stream:events:pay"} {
+		s.keys.add(k)
+	}
+	s.sel.Add("user:session:9041")
+	s.valKey = "user:session:9041"
+	s.val = Value{
+		Type: "string",
+		Str:  "{\n  \"uid\": 9041,\n  \"handle\": \"kai.cui\",\n  \"role\": \"platform_admin\",\n  \"mfa_verified\": true,\n  \"region\": \"ap-northeast-1\"\n}",
+		TTL:  42 * time.Minute,
+		Size: 138,
+	}
+	s.strEditor.Buffer = editor.NewBuffer(s.val.Str)
+	s.strEditor.Buffer.SetLanguage(sniffLanguage(s.val.Str))
+	s.strEditor.Buffer.MarkSaved()
+	s.cliEntries = []cliEntry{
+		{command: "TTL user:session:9041", result: "(integer) 2520"},
+		{command: "PING", result: "PONG"},
+	}
+	s.statusHistory = []statusSample{
+		{clients: 12, input: 8, output: 14},
+		{clients: 18, input: 16, output: 22},
+		{clients: 15, input: 12, output: 19},
+		{clients: 24, input: 28, output: 36},
+		{clients: 21, input: 20, output: 30},
+	}
+	s.bentoDrawerOpen = true
+	tt := ui.NewTester(a.view, 1180, 760)
+	for _, spec := range themeStyles {
+		a.prefs.Style = string(spec.id)
+		for _, dark := range []bool{true, false} {
+			mode := "light"
+			if dark {
+				mode = "dark"
+			}
+			tt.SetDark(dark)
+			tt.Frame()
+			img := tt.Image()
+			if got := img.RGBAAt(2, 300).A; got != 255 {
+				t.Fatalf("style=%s dark=%t: canvas alpha=%d, want 255", spec.id, dark, got)
+			}
+			for _, tool := range []string{"Browser", "Status", "CLI", "Slow log", "Monitor", "Pub/Sub", "Cmd log"} {
+				if !tt.HasText(tool) {
+					t.Fatalf("style=%s dark=%t missing tool %q", spec.id, dark, tool)
 				}
 			}
-		})
+			saveParityView(t, tt, "theme-"+string(spec.id)+"-"+mode)
+		}
+		switch spec.id {
+		case styleAtelier:
+			if !tt.HasText("KEY METADATA") {
+				t.Fatalf("atelier missing right metadata inspector: %v", tt.Texts())
+			}
+		case styleBento:
+			if !tt.HasText("Console") || !tt.HasText("Command input") {
+				t.Fatalf("bento missing companion console drawer: %v", tt.Texts())
+			}
+		case styleTerminal:
+			if !tt.HasText("01 //") || !tt.HasText("02 //") {
+				t.Fatalf("terminal missing grid pane tags: %v", tt.Texts())
+			}
+		}
 	}
+	a.prefs.Style = string(styleObsidian)
+	a.prefsOpen, a.prefsTab = true, settingsAppearance
+	settingsTT := ui.NewTester(a.settingsView, 820, 620)
+	settingsTT.SetDark(true)
+	settingsTT.Frame()
+	saveParityView(t, settingsTT, "settings-appearance-dark")
+	settingsTT.SetDark(false)
+	settingsTT.Frame()
+	saveParityView(t, settingsTT, "settings-appearance-light")
 }
 
 func TestPreferenceSwitchesPersist(t *testing.T) {
@@ -171,7 +176,6 @@ func TestPreferenceSwitchesPersist(t *testing.T) {
 		{"Line numbers", settingsGeneral, func(p *Preferences) *bool { return p.LineNumbers }},
 		{"Code folding", settingsGeneral, func(p *Preferences) *bool { return p.Folding }},
 		{"Soft wrap", settingsGeneral, func(p *Preferences) *bool { return &p.SoftWrap }},
-		{"Translucent window", settingsAppearance, func(p *Preferences) *bool { return p.Vibrancy }},
 	} {
 		t.Run(tc.label, func(t *testing.T) {
 			a := newApp()
@@ -271,7 +275,7 @@ func TestShortcutsOpenPaletteAndPreferences(t *testing.T) {
 		t.Fatalf("prefs %v palette %v", a.prefsOpen, a.paletteOpen)
 	}
 	st := ui.NewTester(a.settingsView, 820, 620)
-	for _, want := range []string{"General", "Default format", "Version", "0.1.0"} {
+	for _, want := range []string{"General", "Default format", "Version", appVersion} {
 		if !st.HasText(want) {
 			t.Fatalf("missing %q in %q", want, st.Texts())
 		}
@@ -280,7 +284,7 @@ func TestShortcutsOpenPaletteAndPreferences(t *testing.T) {
 		t.Fatal(err)
 	}
 	st.Frame()
-	for _, want := range []string{"Appearance", "Language", "Translucent", "Background", "Follow System", "Light", "Dark"} {
+	for _, want := range []string{"Appearance", "Language", "Theme style", "Obsidian Bench", "Atelier Paper", "Bento Command", "Terminal Grid", "Follow System", "Light", "Dark"} {
 		if !st.HasText(want) {
 			t.Fatalf("appearance missing %q in %q", want, st.Texts())
 		}

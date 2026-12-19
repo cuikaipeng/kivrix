@@ -38,17 +38,21 @@ func (s *Store) monitorAddr(ctx context.Context) (string, error) {
 
 // sentinelMaster asks the sentinels which node is the current master.
 func (s *Store) sentinelMaster(ctx context.Context) (string, error) {
-	ctx, cancel := context.WithTimeout(ctx, s.cfg.connectionTimeout())
-	defer cancel()
 	var lastErr error
 	for _, addr := range s.cfg.SentinelAddrs {
+		attemptCtx, cancel := context.WithTimeout(ctx, s.cfg.connectionTimeout())
 		cl := redis.NewClient(&redis.Options{
-			Addr:     addr,
-			Username: s.cfg.SentinelUsername,
-			Password: s.cfg.SentinelPassword,
-			Dialer:   s.dial,
+			Addr:                  addr,
+			Username:              s.cfg.SentinelUsername,
+			Password:              s.cfg.SentinelPassword,
+			Dialer:                s.dial,
+			DialTimeout:           s.cfg.connectionTimeout(),
+			ReadTimeout:           s.cfg.rwTimeout(),
+			WriteTimeout:          s.cfg.rwTimeout(),
+			ContextTimeoutEnabled: true,
 		})
-		res, err := cl.Do(ctx, "SENTINEL", "get-master-addr-by-name", s.cfg.MasterName).Result()
+		res, err := cl.Do(attemptCtx, "SENTINEL", "get-master-addr-by-name", s.cfg.MasterName).Result()
+		cancel()
 		cl.Close()
 		if err != nil {
 			lastErr = err

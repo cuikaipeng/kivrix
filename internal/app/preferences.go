@@ -4,7 +4,6 @@ package app
 
 import (
 	"encoding/json"
-	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -18,30 +17,27 @@ type CustomDecoder struct {
 }
 
 type Preferences struct {
-	ScanSize               float64  `json:"scanSize"`
-	ValuePageSize          float64  `json:"valuePageSize"`
-	RefreshSeconds         float64  `json:"refreshSeconds"`
-	EditorFont             string   `json:"editorFont"`
-	EditorSize             float64  `json:"editorSize"`
-	CLIFont                string   `json:"cliFont"`
-	CLISize                float64  `json:"cliSize"`
-	LineNumbers            *bool    `json:"lineNumbers,omitempty"`
-	Folding                *bool    `json:"folding,omitempty"`
-	SoftWrap               bool     `json:"softWrap,omitempty"`
-	Groups                 []string `json:"groups,omitempty"`
-	Theme                  string   `json:"theme"`      // System, Light, Dark
-	Accent                 string   `json:"accent"`     // Blue, Violet, Green, Orange, Red, Pink
-	Background             string   `json:"background"` // washTable key
-	Vibrancy               *bool    `json:"vibrancy,omitempty"`
-	BackgroundTransparency float64  `json:"backgroundTransparency"`
-	Language               string   `json:"language"` // BCP 47 tag, or system
-	DefaultFormat          string   `json:"defaultFormat"`
-	DefaultDecode          string   `json:"defaultDecode"`
-	Startup                string   `json:"startup"` // Connections, Last session
-	LastProfile            string   `json:"lastProfile,omitempty"`
-	LastDB                 int      `json:"lastDB,omitempty"`
-	SidebarWidth           float32  `json:"sidebarWidth,omitempty"`
-	SidebarHidden          bool     `json:"sidebarHidden,omitempty"`
+	ScanSize       float64  `json:"scanSize"`
+	ValuePageSize  float64  `json:"valuePageSize"`
+	RefreshSeconds float64  `json:"refreshSeconds"`
+	EditorFont     string   `json:"editorFont"`
+	EditorSize     float64  `json:"editorSize"`
+	CLIFont        string   `json:"cliFont"`
+	CLISize        float64  `json:"cliSize"`
+	LineNumbers    *bool    `json:"lineNumbers,omitempty"`
+	Folding        *bool    `json:"folding,omitempty"`
+	SoftWrap       bool     `json:"softWrap,omitempty"`
+	Groups         []string `json:"groups,omitempty"`
+	Theme          string   `json:"theme"` // System, Light, Dark
+	Style          string   `json:"style"` // Obsidian, Atelier, Bento, Terminal
+	Language       string   `json:"language"`
+	DefaultFormat  string   `json:"defaultFormat"`
+	DefaultDecode  string   `json:"defaultDecode"`
+	Startup        string   `json:"startup"` // Connection list, Last session
+	LastProfile    string   `json:"lastProfile,omitempty"`
+	LastDB         int      `json:"lastDB,omitempty"`
+	SidebarWidth   float32  `json:"sidebarWidth,omitempty"`
+	SidebarHidden  bool     `json:"sidebarHidden,omitempty"`
 	// CustomDecoder is the old single-decoder field; normalize migrates it.
 	CustomDecoder  string          `json:"customDecoder,omitempty"`
 	CustomDecoders []CustomDecoder `json:"customDecoders,omitempty"`
@@ -53,8 +49,7 @@ func defaultPreferences() Preferences {
 		ScanSize: 1000, ValuePageSize: 200, RefreshSeconds: 5,
 		EditorFont: "monospace", EditorSize: 13, CLIFont: "monospace", CLISize: 12,
 		LineNumbers: boolPtr(true), Folding: boolPtr(true),
-		Theme: "System", Accent: "Blue", Background: "Petal",
-		Vibrancy: boolPtr(true), BackgroundTransparency: 40, Language: "system",
+		Theme: "System", Style: string(styleObsidian), Language: "system",
 		DefaultFormat: "Raw", DefaultDecode: "None",
 		Startup:      "Connection list",
 		SidebarWidth: sidebarW,
@@ -98,22 +93,8 @@ func (p *Preferences) normalize() {
 	default:
 		p.Theme = "System"
 	}
+	p.Style = string(normalizeStyle(p.Style))
 	p.Language = normalizeLanguage(p.Language)
-
-	switch p.Accent {
-	case "Violet", "Green", "Orange", "Red", "Pink", "Blue":
-	default:
-		p.Accent = "Blue"
-	}
-	if _, ok := washTable[p.Background]; !ok {
-		p.Background = "Petal"
-	}
-	if p.Vibrancy == nil {
-		p.Vibrancy = boolPtr(true)
-	}
-	if math.IsNaN(p.BackgroundTransparency) || p.BackgroundTransparency < 0 || p.BackgroundTransparency > 100 {
-		p.BackgroundTransparency = 40
-	}
 	switch p.Startup {
 	case "Last session", "Connection list":
 	case "Connections":
@@ -132,7 +113,7 @@ func (p *Preferences) normalize() {
 		p.CustomDecoder = ""
 	}
 	seen := map[string]bool{}
-	out := p.CustomDecoders[:0]
+	out := make([]CustomDecoder, 0, len(p.CustomDecoders))
 	for _, d := range p.CustomDecoders {
 		d.Name = strings.TrimSpace(d.Name)
 		d.Command = strings.TrimSpace(d.Command)
@@ -158,8 +139,6 @@ func (p *Preferences) normalize() {
 }
 
 func boolPtr(v bool) *bool { return &v }
-
-func (p Preferences) translucent() bool { return p.Vibrancy == nil || *p.Vibrancy }
 
 func (p Preferences) hasCustomDecoder(option string) bool {
 	name, ok := strings.CutPrefix(option, "Custom: ")

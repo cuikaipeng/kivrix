@@ -16,47 +16,153 @@ import (
 
 type workTool struct {
 	id, label, tip string
+	icon           *ui.SVG
 }
 
 var workTools = []workTool{
-	{"browser", "Browser", "Browse this database's keys"},
-	{"status", "Status", "Server information and statistics"},
-	{"cli", "CLI", "Run Redis commands"},
-	{"slowlog", "Slow log", "The server's slow command log"},
-	{"monitor", "Monitor", "Stream every command the server runs"},
-	{"pubsub", "Pub/Sub", "Subscribe to channels and patterns"},
-	{"cmdlog", "Cmd log", "Commands this app ran"},
+	{"browser", "Browser", "Browse this database's keys", iconKey},
+	{"status", "Status", "Server information and statistics", iconActivity},
+	{"cli", "CLI", "Run Redis commands", iconTerminal},
+	{"slowlog", "Slow log", "The server's slow command log", iconClock},
+	{"monitor", "Monitor", "Stream every command the server runs", iconEye},
+	{"pubsub", "Pub/Sub", "Subscribe to channels and patterns", iconRadio},
+	{"cmdlog", "Cmd log", "Commands this app ran", iconList},
 }
 
-// viewWorkTabs is the page strip at the top of the working card.
+// viewWorkTabs is the theme-adapted page strip for Atelier, Bento, and Terminal.
 func (a *App) viewWorkTabs(c *ui.Context, pal *palette, s *session) {
-	ui.ScrollHorizontal(c.Key("work-tabs")).Height(38).Shrink(0).Children(func() {
-		ui.Row(c).Height(34).Padding(0, 10).Gap(2).AlignItems(ui.Center).Children(func() {
-			for _, t := range workTools {
-				active := s.tool == t.id
-				row := ui.Row(c.Key("work-"+t.id)).Height(24).Padding(0, 7).Radius(6).AlignItems(ui.Center).FocusRing(false)
-				if active {
-					row.Background(pal.chip)
-				} else if row.Hovered() {
-					row.Background(pal.rowHover)
-				}
-				color := pal.muted
-				if active {
-					color = pal.text
-				}
-				row.Children(func() {
-					ui.Text(c, a.tr(t.label)).FontSize(12.5).TextColor(color)
-					if t.id == "monitor" && s.monitorRunning {
-						ui.Box(c).Size(5, 5).Radius(3).Background(pal.success).Margin(4, 0, 0, 0)
+	bar := ui.ScrollHorizontal(c.Key("work-tabs")).Height(40).Shrink(0)
+	bar.BorderWidth(0, 0, 1, 0).BorderColor(pal.divider)
+	if pal.style == styleAtelier {
+		bar.Background(pal.topbar)
+	}
+	bar.Children(func() {
+		outer := ui.Row(c).Height(38).Padding(0, 10).Gap(4).AlignItems(ui.Center)
+		outer.Children(func() {
+			buildItems := func() {
+				for i, t := range workTools {
+					active := s.tool == t.id
+					label := a.tr(t.label)
+					rad := pal.controlRadius
+					if pal.style == styleAtelier {
+						rad = 12
 					}
-					if t.id == "pubsub" && s.pubRunning {
-						ui.Box(c).Size(5, 5).Radius(3).Background(pal.success).Margin(4, 0, 0, 0)
+					row := ui.Row(c.Key("work-"+t.id)).Height(26).Padding(0, 9).Gap(5).Radius(rad).
+						AlignItems(ui.Center).FocusRing(false).Label(label)
+					switch pal.style {
+					case styleAtelier:
+						if active {
+							row.Background(pal.card).Border(1, pal.divider)
+						} else if row.Hovered() {
+							row.Background(pal.rowHover)
+						}
+					case styleTerminal:
+						if active {
+							row.Background(pal.accentSoft).Border(1, pal.accent)
+						} else if row.Hovered() {
+							row.Background(pal.rowHover)
+						}
+					default: // Bento
+						if active {
+							row.Background(pal.accentSoft)
+						} else if row.Hovered() {
+							row.Background(pal.rowHover)
+						}
 					}
+					color := pal.muted
+					if active {
+						if pal.style == styleBento || pal.style == styleTerminal {
+							color = pal.accent
+						} else {
+							color = pal.text
+						}
+					}
+					row.Children(func() {
+						if pal.style == styleTerminal {
+							ui.Textf(c, "[%d]", i+1).Font("monospace").FontSize(10.5).TextColor(color.Alpha(0.7)).SingleLine()
+						}
+						txt := ui.Text(c, label).FontSize(12).FontWeight(550).TextColor(color).SingleLine()
+						if pal.monoTitles {
+							txt.Font("monospace").FontSize(11.5)
+						}
+						if (t.id == "monitor" && s.monitorRunning) || (t.id == "pubsub" && s.pubRunning) {
+							ui.Box(c).Size(5, 5).Radius(3).Background(pal.success)
+						}
+					})
+					if row.Clicked() {
+						s.setTool(t.id)
+					}
+					row.Tooltip(a.tr(t.tip))
+				}
+			}
+			if pal.style == styleAtelier {
+				ui.Row(c).Height(30).Padding(2, 3).Gap(2).Radius(15).
+					Background(pal.control).Border(1, pal.divider).AlignItems(ui.Center).
+					Children(buildItems)
+			} else {
+				buildItems()
+			}
+		})
+	})
+}
+
+// viewBentoConsoleDrawer renders Bento Command's collapsible bottom CLI card.
+func (a *App) viewBentoConsoleDrawer(c *ui.Context, pal *palette, s *session) {
+	drawer := surfacePanel(ui.Column(c.Key("bento-console-drawer")).Height(176).Shrink(0), pal, pal.elevated)
+	drawer.Children(func() {
+		ui.Row(c).Height(32).Shrink(0).Padding(0, 12).Gap(8).AlignItems(ui.Center).
+			BorderWidth(0, 0, 1, 0).BorderColor(pal.divider).Children(func() {
+			ui.Icon(c, iconTerminal).Size(13, 13).TextColor(pal.accent)
+			ui.Text(c, a.tr("Console")).FontSize(11.5).FontWeight(650).TextColor(pal.text)
+			ui.Text(c, s.cfg.dbLabel(s.db)).Font("monospace").FontSize(10.5).TextColor(pal.faint)
+			ui.Spacer(c)
+			if len(s.cliEntries) > 0 {
+				iconButton(c, "drawer-cli-clear", iconTrash, a.tr("Clear output"), pal, s.clearCLI)
+			}
+			iconButton(c, "drawer-cli-close", iconClose, a.tr("Hide console"), pal, func() {
+				s.bentoDrawerOpen = false
+			})
+		})
+		if len(s.cliEntries) == 0 {
+			ui.Row(c).Grow(1).Padding(10, 12).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, a.tr("Type a Redis command below; quote values with spaces.")).
+					Font("monospace").FontSize(11.5).TextColor(pal.faint)
+			})
+		} else {
+			s.cliRows.FollowEnd = true
+			ui.List(c.Key("drawer-cli-list"), &s.cliRows, len(s.cliEntries)).Grow(1).MinHeight(0).
+				Padding(6, 12).Gap(4).Rows(func(row ui.ListRow) {
+				rc, e := row.Context, s.cliEntries[row.Index]
+				ui.Column(rc).Gap(2).Children(func() {
+					ui.Row(rc).Gap(6).AlignItems(ui.Center).Children(func() {
+						ui.Text(rc, "›").Font("monospace").FontSize(11).TextColor(pal.accent)
+						ui.Text(rc, e.command).Font(a.prefs.CLIFont).FontSize(11.5).TextColor(pal.text).Selectable()
+					})
+					color := pal.muted
+					if e.err {
+						color = pal.danger
+					}
+					ui.Text(rc, e.result).Font(a.prefs.CLIFont).FontSize(11.5).TextColor(color).Selectable()
 				})
-				if row.Clicked() {
-					s.setTool(t.id)
-				}
-				row.Tooltip(a.tr(t.tip))
+			})
+		}
+		ui.Row(c).Height(38).Shrink(0).Padding(0, 10).Gap(8).AlignItems(ui.Center).
+			BorderWidth(1, 0, 0, 0).BorderColor(pal.divider).Children(func() {
+			ui.Text(c, "›").Font("monospace").FontSize(12).TextColor(pal.accent)
+			s.cliHandle.OnShortcut(c, 0, ui.KeyUp, func() { s.browseCLI(-1) })
+			s.cliHandle.OnShortcut(c, 0, ui.KeyDown, func() { s.browseCLI(1) })
+			input := ui.TextInput(c.Key("drawer-cli-input"), &s.cliInput).Bind(&s.cliHandle).
+				Label(a.tr("Command input")).Placeholder("SET key value").Grow(1).
+				Font(a.prefs.CLIFont).FontSize(11.5).Disabled(s.cliBusy || s.dbSwitching)
+			if input.Submitted() {
+				s.runCLI()
+			}
+			label := a.tr("Run")
+			if s.cliBusy {
+				label = a.tr("Running…")
+			}
+			if textButton(c, "drawer-cli-run", label, true, false, pal).Height(26).Disabled(s.cliBusy).Clicked() {
+				s.runCLI()
 			}
 		})
 	})
@@ -84,11 +190,15 @@ func (a *App) viewTool(c *ui.Context, pal *palette, s *session) {
 
 // opsHeader is the title row of a tool page.
 func (a *App) opsHeader(c *ui.Context, pal *palette, title, detail string, actions func()) ui.Element {
-	return ui.Row(c).Height(44).Shrink(0).Padding(0, 14).Gap(8).AlignItems(ui.Center).Children(func() {
+	return ui.Row(c).Height(44).Shrink(0).Padding(0, 14).Gap(8).AlignItems(ui.Center).
+		BorderWidth(0, 0, 1, 0).BorderColor(pal.divider).Children(func() {
 		ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
-			ui.Text(c, a.tr(title)).FontSize(14).FontWeight(600).TextColor(pal.text).SingleLine()
+			t := ui.Text(c, a.tr(title)).FontSize(13.5).FontWeight(650).TextColor(pal.text).SingleLine()
+			if pal.monoTitles {
+				t.Font("monospace").FontSize(12.5)
+			}
 			if detail != "" {
-				ui.Text(c, a.tr(detail)).FontSize(11).TextColor(pal.faint).SingleLine().Ellipsis("…").Tooltip(detail)
+				ui.Text(c, detail).FontSize(11).TextColor(pal.faint).SingleLine().Ellipsis("…").Tooltip(detail)
 			}
 		})
 		if actions != nil {
@@ -113,7 +223,7 @@ func (a *App) viewStatus(c *ui.Context, pal *palette, s *session) {
 	if !s.statusUpdated.IsZero() {
 		detail += " · " + a.tr("Updated") + " " + s.statusUpdated.Format("15:04:05")
 	} else if s.statusLoading {
-		detail = "Loading…"
+		detail = a.tr("Loading…")
 	}
 	a.opsHeader(c, pal, "Server status", detail, func() {
 		if textButton(c, "status-clients", a.tr("Clients"), false, false, pal).Clicked() {
@@ -252,7 +362,8 @@ func (a *App) statusActivity(c *ui.Context, pal *palette, s *session) {
 		})
 		if len(s.statusHistory) == 0 {
 			ui.Text(c, a.tr("Refresh or enable sampling to collect activity history.")).
-				FontSize(12).TextColor(pal.muted).Padding(12, 16).Background(pal.chip).Radius(12)
+				FontSize(12).TextColor(pal.muted).Padding(12, 16).Background(pal.elevated).
+				Border(1, pal.cardBorder).Radius(pal.controlRadius + 2)
 			return
 		}
 		values := func(pick func(statusSample) float64) []float64 {
@@ -290,10 +401,10 @@ func (a *App) miniChart(c *ui.Context, pal *palette, title, current string, valu
 			peak = max(peak, v)
 		}
 	}
-	ui.Column(c.Key(title)).Grow(1).Basis(0).MinWidth(0).Padding(14, 16, 10).Radius(12).
-		Background(pal.accent.Alpha(0.055)).Gap(6).Children(func() {
-		ui.Text(c, title).FontSize(12).TextColor(pal.muted).SingleLine()
-		ui.Text(c, current).FontSize(22).FontWeight(650).TextColor(pal.text).
+	ui.Column(c.Key(title)).Grow(1).Basis(0).MinWidth(0).Padding(14, 16, 10).Radius(pal.controlRadius + 2).
+		Background(pal.elevated).Border(1, pal.cardBorder).Gap(6).Children(func() {
+		ui.Text(c, title).FontSize(11.5).FontWeight(600).TextColor(pal.muted).SingleLine()
+		ui.Text(c, current).Font("monospace").FontSize(20).FontWeight(650).TextColor(pal.text).
 			SingleLine().Ellipsis("…").Tooltip(current)
 		ui.Box(c).Height(32).Margin(4, 0, 0).Draw(func(p *ui.Painter, r ui.Rect) {
 			left, right, bottom := r.X+3, r.X+r.W-3, r.Y+r.H-3
@@ -330,8 +441,8 @@ func (a *App) miniChart(c *ui.Context, pal *palette, title, current string, valu
 }
 
 func (a *App) statusSection(c *ui.Context, pal *palette, glyph *ui.SVG, title string, metrics []statusMetric) {
-	ui.Column(c.Key(title)).Basis(300).Grow(1).MinWidth(0).Padding(14, 16).Radius(12).
-		Border(1, pal.cardBorder).Gap(10).Children(func() {
+	ui.Column(c.Key(title)).Basis(300).Grow(1).MinWidth(0).Padding(14, 16).Radius(pal.controlRadius + 2).
+		Background(pal.elevated).Border(1, pal.cardBorder).Gap(10).Children(func() {
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 			ui.Icon(c, glyph).Size(15, 15).TextColor(pal.muted)
 			ui.Text(c, title).FontSize(13).FontWeight(600).TextColor(pal.text)
@@ -383,8 +494,8 @@ func (a *App) statusKeyspace(c *ui.Context, pal *palette, keyspace map[string]st
 			}
 			return dbs[i] < dbs[j]
 		})
-		ui.Column(c).Radius(12).Border(1, pal.cardBorder).Clip().Children(func() {
-			ui.Grid(c).Columns(3).Gap(12).Padding(10, 14).Background(pal.chip).Children(func() {
+		ui.Column(c).Radius(pal.controlRadius + 2).Border(1, pal.cardBorder).Clip().Children(func() {
+			ui.Grid(c).Columns(3).Gap(12).Padding(10, 14).Background(pal.elevated).Children(func() {
 				ui.Text(c, a.tr("Database")).FontSize(11.5).FontWeight(600).TextColor(pal.muted)
 				ui.Text(c, a.tr("Key count")).FontSize(11.5).FontWeight(600).TextColor(pal.muted).TextAlign(ui.End)
 				ui.Text(c, a.tr("With expiration")).FontSize(11.5).FontWeight(600).TextColor(pal.muted).TextAlign(ui.End)
@@ -586,7 +697,7 @@ func (a *App) viewMonitor(c *ui.Context, pal *palette, s *session) {
 				a.copyOpsText(c, s, strings.Join(lines, "\n"), "monitor log")
 			})
 			iconButton(c, "monitor-save", iconSave, a.tr("Save log"), pal, func() {
-				a.saveOpsText(s, "Save monitor log", "monitor.log", strings.Join(lines, "\n"))
+				a.saveOpsText(s, "Save monitor log", "monitor log", "monitor.log", strings.Join(lines, "\n"))
 			})
 		}
 		followLabel := "Follow live"
@@ -653,7 +764,7 @@ func (a *App) viewPubSub(c *ui.Context, pal *palette, s *session) {
 				a.copyOpsText(c, s, pubLog(messages), "pub/sub messages")
 			})
 			iconButton(c, "pub-save", iconSave, a.tr("Save messages"), pal, func() {
-				a.saveOpsText(s, "Save pub/sub messages", "pubsub.log", pubLog(messages))
+				a.saveOpsText(s, "Save pub/sub messages", "pub/sub messages", "pubsub.log", pubLog(messages))
 			})
 		}
 		followLabel := "Follow live"
@@ -705,8 +816,9 @@ func (a *App) viewPubSub(c *ui.Context, pal *palette, s *session) {
 		a.searchField(c, pal, &s.pubFilter, "Filter messages").Grow(1)
 	})
 	if s.pubErr != "" {
+		errText := a.tr(s.pubErr)
 		ui.Row(c).Padding(6, 14).Children(func() {
-			ui.Text(c, a.tr(s.pubErr)).FontSize(11.5).TextColor(pal.danger).SingleLine().Tooltip(s.pubErr)
+			ui.Text(c, errText).FontSize(11.5).TextColor(pal.danger).SingleLine().Tooltip(errText)
 		})
 	}
 	switch {
@@ -761,7 +873,7 @@ func (a *App) viewCmdLog(c *ui.Context, pal *palette, s *session) {
 				a.copyOpsText(c, s, commandLogText(filtered), "command log")
 			})
 			iconButton(c, "cmdlog-save", iconSave, a.tr("Save command log"), pal, func() {
-				a.saveOpsText(s, "Save command log", "commands.log", commandLogText(filtered))
+				a.saveOpsText(s, "Save command log", "command log", "commands.log", commandLogText(filtered))
 			})
 		}
 		if len(s.cmdLog) > 0 {
@@ -889,7 +1001,8 @@ func (a *App) viewStreamGroups(c *ui.Context, pal *palette, s *session) {
 					}
 				})
 				if s.groupDetailErr != "" {
-					ui.Text(c, a.tr(s.groupDetailErr)).FontSize(11).TextColor(pal.danger).SingleLine().Ellipsis("…").Tooltip(s.groupDetailErr)
+					errText := a.tr(s.groupDetailErr)
+					ui.Text(c, errText).FontSize(11).TextColor(pal.danger).SingleLine().Ellipsis("…").Tooltip(errText)
 				}
 				if s.groupDetailLoading {
 					ui.Row(c).Height(80).Center().Children(func() {
@@ -904,7 +1017,7 @@ func (a *App) viewStreamGroups(c *ui.Context, pal *palette, s *session) {
 								ui.Text(c, a.tr("No consumers.")).FontSize(11).TextColor(pal.faint)
 							}
 							for _, consumer := range s.groupConsumers {
-								row := ui.Row(c).Key("consumer-" + consumer.Name).Height(24).Gap(8).AlignItems(ui.Center)
+								row := ui.Row(c.Key("consumer-" + consumer.Name)).Height(24).Gap(8).AlignItems(ui.Center)
 								row.Children(func() {
 									ui.Text(c, consumer.Name).FontSize(11).TextColor(pal.text).Grow(1).SingleLine()
 									ui.Text(c, a.tr("%d pending", consumer.Pending)).FontSize(11).TextColor(pal.faint)

@@ -12,7 +12,7 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-const appVersion = "0.1.0"
+const appVersion = "0.2.0"
 
 // MyGo's updater uses the default client. Preserve its transport settings but
 // reject redirects that would downgrade a signed update download to plain HTTP.
@@ -33,8 +33,8 @@ func updateHTTPClient(base *http.Client) *http.Client {
 	return &client
 }
 
-// MyGo uses the release feed and public key embedded by the packager. Like
-// Kero, we prepare a signed update in place, then let the user restart into it.
+// MyGo uses the release feed and public key embedded by the packager.
+// Kivrix prepares a signed update in place, then lets the user restart into it.
 type appUpdate struct {
 	version string
 	prepare func(context.Context, func(int64, int64)) error
@@ -49,7 +49,7 @@ var (
 		}
 		return &appUpdate{version: up.Version, prepare: up.Install}, nil
 	}
-	restartApp = mygo.App.Relaunch
+	restartApp = func() { mygo.App.Relaunch() }
 )
 
 func (a *App) checkUpdatesOnLaunch() {
@@ -70,6 +70,7 @@ func (a *App) beginUpdateCheck(manual bool) {
 		return
 	}
 	a.updateChecking = true
+	a.availableUpdate = nil
 	a.updateStatus = msg("Checking…")
 	a.updateErr = ""
 	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
@@ -161,7 +162,7 @@ func (a *App) downloadUpdate() {
 }
 
 func (a *App) installUpdate() {
-	if !a.updateReady || a.closed {
+	if !a.updateReady || a.closed || a.updateRestarting {
 		return
 	}
 	// The edit confirmation belongs to the main window, even when installation
@@ -171,6 +172,10 @@ func (a *App) installUpdate() {
 		a.win.Focus()
 	}
 	a.protectAllEdits(func() {
+		if a.updateRestarting || a.closed {
+			return
+		}
+		a.updateRestarting = true
 		a.savePrefs()
 		restartApp()
 	})
@@ -179,12 +184,16 @@ func (a *App) installUpdate() {
 
 func (a *App) updateAction() (string, func()) {
 	switch {
+	case a.updateChecking:
+		return "", nil
 	case a.updateDownloading:
 		if a.updateTotal > 0 {
 			percent := int(min(a.updateBytes, a.updateTotal) * 100 / a.updateTotal)
 			return a.tr("Downloading… %d%%", percent), nil
 		}
 		return a.tr("Downloading…"), nil
+	case a.updateRestarting:
+		return a.tr("Install and restart"), nil
 	case a.updateReady:
 		return a.tr("Install and restart"), a.installUpdate
 	case a.availableUpdate != nil:

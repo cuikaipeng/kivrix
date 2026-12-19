@@ -15,14 +15,17 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
+	"math/big"
 	"net/url"
 	"os/exec"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/andybalholm/brotli"
-	"github.com/elliotchance/phpserialize"
 	"github.com/klauspost/compress/zstd"
 	"github.com/nlpodyssey/gopickle/pickle"
 	pickletypes "github.com/nlpodyssey/gopickle/types"
@@ -49,13 +52,28 @@ func formatValue(raw, format, decode string) (string, error) {
 }
 
 func formatValueCustom(raw, format, decode, custom string) (string, error) {
-	if format == "Auto" || decode == "Auto" {
-		text, _, err := (valueCodec{format: format, decode: decode, decoder: custom}).open(raw)
-		return text, err
+	return formatValueCustomContext(context.Background(), raw, format, decode, custom)
+}
+
+func formatValueCustomContext(ctx context.Context, raw, format, decode, custom string) (string, error) {
+	if decode == "Auto" {
+		decode = detectDecode(raw)
 	}
-	b, err := decodeValueCustom([]byte(raw), decode, custom)
+	var b []byte
+	var err error
+	if decode == "Custom" {
+		if strings.TrimSpace(custom) == "" {
+			return "", errors.New("custom decoder is not configured")
+		}
+		b, err = runCustomDecoderContext(ctx, custom, []byte(raw))
+	} else {
+		b, err = decodeValueCustom([]byte(raw), decode, custom)
+	}
 	if err != nil {
 		return "", err
+	}
+	if format == "Auto" {
+		format = detectFormat(b)
 	}
 	if format == "JSON" || format == "JSON Unicode" {
 		if err := checkJSONDepth(b); err != nil {
@@ -64,7 +82,7 @@ func formatValueCustom(raw, format, decode, custom string) (string, error) {
 	}
 	truncated := false
 	note := "… truncated at 1 MiB"
-	if format == "BitSet" && len(b) > maxBitSetBytes {
+	if (format == "BitSet" || format == "Binary") && len(b) > maxBitSetBytes {
 		b, truncated = b[:maxBitSetBytes], true
 		note = "… truncated at 64 KiB"
 	} else if format != "Raw" && len(b) > maxFormatBytes {
@@ -96,6 +114,10 @@ func formatValueCustom(raw, format, decode, custom string) (string, error) {
 			out = string(b)
 		}
 	case "YAML":
+		if len(bytes.TrimSpace(b)) == 0 {
+			out = string(b)
+			break
+		}
 		value, err := decodeYAML(b)
 		if errors.Is(err, errDecodeLimit) {
 			return "", err
@@ -183,9 +205,17 @@ func decodeValueCustom(b []byte, decode, custom string) ([]byte, error) {
 			defer r.Close()
 			return readLimited(r)
 		}
-		r := flate.NewReader(bytes.NewReader(b))
+		br := bytes.NewReader(b)
+		r := flate.NewReader(br)
 		defer r.Close()
-		return readLimited(r)
+		out, err := readLimited(r)
+		if err != nil {
+			return nil, err
+		}
+		if br.Len() > 0 {
+			return nil, errors.New("trailing bytes after deflate stream")
+		}
+		return out, nil
 	case "Zlib":
 		r, err := zlib.NewReader(bytes.NewReader(b))
 		if err != nil {
@@ -298,30 +328,161 @@ func normalizeJSON(v any) any {
 	}
 }
 
+// decodePHP unserializes PHP data in a single linear pass (avoiding
+// exponential backtracking on deeply nested mixed arrays) while enforcing
+// depth, element count, and exact length bounds.
 func decodePHP(b []byte) (any, error) {
 	if len(b) == 0 {
 		return nil, errors.New("empty PHP serialized value")
 	}
-	switch b[0] {
-	case 'N':
-		return nil, nil
-	case 'b':
-		return phpserialize.UnmarshalBool(b)
-	case 'i':
-		return phpserialize.UnmarshalInt(b)
-	case 'd':
-		return phpserialize.UnmarshalFloat(b)
-	case 's':
-		return phpserialize.UnmarshalString(b)
-	case 'a', 'O':
-		m, err := phpserialize.UnmarshalAssociativeArray(b)
-		if err != nil {
-			return nil, err
-		}
-		return phpArray(m), nil
-	default:
-		return nil, fmt.Errorf("unsupported PHP serialize type %q", b[0])
+	if len(b) > maxDecoded {
+		return nil, errDecodeLimit
 	}
+	items := 0
+	var parse func(i, depth int) (any, int, error)
+	parse = func(i, depth int) (any, int, error) {
+		items++
+		if depth > 64 || items > 100000 || i >= len(b) {
+			return nil, i, errDecodeLimit
+		}
+		code := b[i]
+		i++
+		switch code {
+		case 'N':
+			if i < len(b) && b[i] == ';' {
+				return nil, i + 1, nil
+			}
+			return nil, i, errors.New("invalid PHP null")
+		case 'b':
+			if i+2 >= len(b) || b[i] != ':' || b[i+2] != ';' {
+				return nil, i, errors.New("invalid PHP boolean")
+			}
+			switch b[i+1] {
+			case '0':
+				return false, i + 3, nil
+			case '1':
+				return true, i + 3, nil
+			default:
+				return nil, i, errors.New("invalid PHP boolean")
+			}
+		case 'i':
+			if i >= len(b) || b[i] != ':' {
+				return nil, i, errors.New("invalid PHP integer")
+			}
+			i++
+			end := bytes.IndexByte(b[i:], ';')
+			if end <= 0 || end > 256 {
+				return nil, i, errors.New("invalid PHP integer")
+			}
+			n, err := strconv.ParseInt(string(b[i:i+end]), 10, 64)
+			if err != nil {
+				return nil, i, err
+			}
+			return n, i + end + 1, nil
+		case 'd':
+			if i >= len(b) || b[i] != ':' {
+				return nil, i, errors.New("invalid PHP float")
+			}
+			i++
+			end := bytes.IndexByte(b[i:], ';')
+			if end <= 0 || end > 256 {
+				return nil, i, errors.New("invalid PHP float")
+			}
+			f, err := strconv.ParseFloat(string(b[i:i+end]), 64)
+			if err != nil || math.IsNaN(f) || math.IsInf(f, 0) {
+				return nil, i, errors.New("invalid PHP float")
+			}
+			return f, i + end + 1, nil
+		case 's':
+			if i >= len(b) || b[i] != ':' {
+				return nil, i, errors.New("invalid PHP string")
+			}
+			i++
+			end := bytes.IndexByte(b[i:], ':')
+			if end <= 0 || end > 10 {
+				return nil, i, errors.New("invalid PHP string length")
+			}
+			n, err := strconv.Atoi(string(b[i : i+end]))
+			i += end + 1
+			if err != nil || n < 0 || n+3 > len(b)-i || b[i] != '"' || b[i+n+1] != '"' || b[i+n+2] != ';' {
+				return nil, i, errors.New("invalid PHP string")
+			}
+			return string(b[i+1 : i+1+n]), i + n + 3, nil
+		case 'a', 'O':
+			if i >= len(b) || b[i] != ':' {
+				return nil, i, errors.New("invalid PHP container")
+			}
+			i++
+			readCount := func() (int, error) {
+				end := bytes.IndexByte(b[i:], ':')
+				if end <= 0 || end > 10 {
+					return 0, errors.New("invalid PHP length")
+				}
+				n, err := strconv.Atoi(string(b[i : i+end]))
+				i += end + 1
+				if err != nil || n < 0 || n > len(b)-i {
+					return 0, errors.New("invalid PHP length")
+				}
+				return n, nil
+			}
+			n, err := readCount()
+			if err != nil {
+				return nil, i, err
+			}
+			if code == 'O' {
+				if n+3 > len(b)-i || b[i] != '"' || b[i+n+1] != '"' || b[i+n+2] != ':' {
+					return nil, i, errors.New("invalid PHP object class")
+				}
+				i += n + 3
+				n, err = readCount()
+				if err != nil {
+					return nil, i, err
+				}
+			}
+			if i >= len(b) || b[i] != '{' {
+				return nil, i, errors.New("invalid PHP container body")
+			}
+			i++
+			if n*2 > 100000-items {
+				return nil, i, errDecodeLimit
+			}
+			m := make(map[any]any, n)
+			for k := 0; k < n; k++ {
+				key, next, err := parse(i, depth+1)
+				if err != nil {
+					return nil, next, err
+				}
+				val, next, err := parse(next, depth+1)
+				if err != nil {
+					return nil, next, err
+				}
+				m[key] = val
+				i = next
+			}
+			if i >= len(b) || b[i] != '}' {
+				return nil, i, errors.New("unclosed PHP container")
+			}
+			i++
+			if code == 'O' {
+				out := make(map[string]any, len(m))
+				for k, v := range m {
+					out[fmt.Sprint(k)] = normalizeJSON(v)
+				}
+				return out, i, nil
+			}
+			return phpArray(m), i, nil
+		default:
+			return nil, i, fmt.Errorf("unsupported PHP serialize type %q", code)
+		}
+	}
+	val, end, err := parse(0, 0)
+	if err != nil {
+		return nil, err
+	}
+	if end != len(b) {
+		return nil, errors.New("trailing bytes after PHP serialized value")
+	}
+	return val, nil
 }
 
 // phpArray turns a sequential integer-keyed PHP array into a JSON array;
@@ -405,6 +566,16 @@ func (budget *pickleBudget) convert(v any, depth int) any {
 		}
 	case pickletypes.FrozenSet:
 		return pickleSetKeys(x, budget, depth)
+	case *pickletypes.FrozenSet:
+		if x != nil {
+			return pickleSetKeys(*x, budget, depth)
+		}
+	case []byte:
+		budget.remaining -= base64.StdEncoding.EncodedLen(len(x))
+		if budget.remaining < 0 {
+			panic(errDecodeLimit)
+		}
+		return base64.StdEncoding.EncodeToString(x)
 	case pickletypes.ByteArray:
 		budget.remaining -= base64.StdEncoding.EncodedLen(len(x))
 		if budget.remaining < 0 {
@@ -414,6 +585,15 @@ func (budget *pickleBudget) convert(v any, depth int) any {
 	case *pickletypes.ByteArray:
 		if x != nil {
 			return budget.convert(pickletypes.ByteArray(*x), depth+1)
+		}
+	case *big.Int:
+		if x != nil {
+			s := x.String()
+			budget.remaining -= len(s)
+			if budget.remaining < 0 {
+				panic(errDecodeLimit)
+			}
+			return json.Number(s)
 		}
 	case *pickletypes.OrderedDict:
 		out := make(map[string]any, len(x.Map))
@@ -588,14 +768,81 @@ func readLimited(r io.Reader) ([]byte, error) {
 	return out, nil
 }
 
-func formatXML(b []byte) string {
+func detectFormat(b []byte) string {
+	if !utf8.Valid(b) {
+		return "Hex"
+	}
+	if json.Valid(b) {
+		return "JSON"
+	}
+	if isValidXML(b) {
+		return "XML"
+	}
+	return "Raw"
+}
+
+func isValidXML(b []byte) bool {
+	if !utf8.Valid(b) || !bytes.HasPrefix(bytes.TrimSpace(b), []byte("<")) {
+		return false
+	}
 	dec := xml.NewDecoder(bytes.NewReader(b))
-	out := limitedWriter{max: maxDecoded}
-	enc := xml.NewEncoder(&out)
-	enc.Indent("", "  ")
-	depth, nodes := 0, 0
+	depth, nodes, elems := 0, 0, 0
 	for {
 		tok, err := dec.Token()
+		if err == io.EOF {
+			return elems > 0 && depth == 0
+		}
+		if err != nil {
+			return false
+		}
+		nodes++
+		switch tok.(type) {
+		case xml.StartElement:
+			depth++
+			elems++
+		case xml.EndElement:
+			depth--
+		}
+		if depth < 0 || depth > 64 || nodes > 100000 {
+			return false
+		}
+	}
+}
+
+func xmlQualifiedName(n xml.Name) string {
+	if n.Space != "" {
+		return n.Space + ":" + n.Local
+	}
+	return n.Local
+}
+
+// formatXML pretty-prints valid XML using RawToken so xmlns and namespace
+// prefixes are preserved verbatim without duplication.
+func formatXML(b []byte) string {
+	if !isValidXML(b) {
+		return string(b)
+	}
+	dec := xml.NewDecoder(bytes.NewReader(b))
+	out := limitedWriter{max: maxDecoded}
+	type frame struct {
+		name        xml.Name
+		hasChildren bool
+		hasText     bool
+	}
+	var stack []frame
+	wroteAny := false
+	writeIndent := func(depth int) {
+		if wroteAny {
+			_ = out.WriteByte('\n')
+		}
+		for i := 0; i < depth; i++ {
+			_, _ = out.WriteString("  ")
+		}
+		wroteAny = true
+	}
+	nodes := 0
+	for {
+		tok, err := dec.RawToken()
 		if err == io.EOF {
 			break
 		}
@@ -603,23 +850,83 @@ func formatXML(b []byte) string {
 			return string(b)
 		}
 		nodes++
-		switch tok.(type) {
+		if len(stack) > 64 || nodes > 100000 || out.overflow {
+			return string(b)
+		}
+		switch t := tok.(type) {
 		case xml.StartElement:
-			depth++
+			if len(stack) > 0 {
+				stack[len(stack)-1].hasChildren = true
+			}
+			writeIndent(len(stack))
+			_ = out.WriteByte('<')
+			_, _ = out.WriteString(xmlQualifiedName(t.Name))
+			for _, a := range t.Attr {
+				_ = out.WriteByte(' ')
+				_, _ = out.WriteString(xmlQualifiedName(a.Name))
+				_, _ = out.WriteString(`="`)
+				if err := xml.EscapeText(&out, []byte(a.Value)); err != nil {
+					return string(b)
+				}
+				_ = out.WriteByte('"')
+			}
+			_ = out.WriteByte('>')
+			stack = append(stack, frame{name: t.Name})
 		case xml.EndElement:
-			depth--
-		}
-		if depth > 64 || nodes > 100000 || out.overflow {
-			return string(b)
-		}
-		if err := enc.EncodeToken(tok); err != nil {
-			return string(b)
+			if len(stack) == 0 || stack[len(stack)-1].name != t.Name {
+				return string(b)
+			}
+			top := stack[len(stack)-1]
+			stack = stack[:len(stack)-1]
+			if top.hasChildren {
+				writeIndent(len(stack))
+			}
+			_, _ = out.WriteString("</")
+			_, _ = out.WriteString(xmlQualifiedName(t.Name))
+			_ = out.WriteByte('>')
+		case xml.CharData:
+			trimmed := bytes.TrimSpace(t)
+			if len(trimmed) == 0 {
+				continue
+			}
+			if len(stack) > 0 {
+				stack[len(stack)-1].hasText = true
+			}
+			if err := xml.EscapeText(&out, []byte(t)); err != nil {
+				return string(b)
+			}
+			wroteAny = true
+		case xml.Comment:
+			if len(stack) > 0 {
+				stack[len(stack)-1].hasChildren = true
+			}
+			writeIndent(len(stack))
+			_, _ = out.WriteString("<!--")
+			_, _ = out.Write(t)
+			_, _ = out.WriteString("-->")
+		case xml.ProcInst:
+			if len(stack) > 0 {
+				stack[len(stack)-1].hasChildren = true
+			}
+			writeIndent(len(stack))
+			_, _ = out.WriteString("<?")
+			_, _ = out.WriteString(t.Target)
+			if len(t.Inst) > 0 {
+				_ = out.WriteByte(' ')
+				_, _ = out.Write(t.Inst)
+			}
+			_, _ = out.WriteString("?>")
+		case xml.Directive:
+			if len(stack) > 0 {
+				stack[len(stack)-1].hasChildren = true
+			}
+			writeIndent(len(stack))
+			_, _ = out.WriteString("<!")
+			_, _ = out.Write(t)
+			_ = out.WriteByte('>')
 		}
 	}
-	if err := enc.Flush(); err != nil {
-		return string(b)
-	}
-	if out.overflow {
+	if len(stack) != 0 || out.overflow {
 		return string(b)
 	}
 	return out.buf.String()

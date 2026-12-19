@@ -29,7 +29,7 @@ func (s *session) csvKeys() []string {
 
 // exportCSV writes keys to path and reports the result in the status line.
 func (s *session) exportCSV(path string, keys []string, includeTTL bool) {
-	if s == nil || s.closed || s.ioBusy {
+	if s == nil || s.closed || s.ioBusy || s.dbSwitching {
 		return
 	}
 	s.ioBusy = true
@@ -72,7 +72,7 @@ func (s *session) importCSV(path string, opts CSVImportOptions) {
 }
 
 func (s *session) importCSVNow(path string, opts CSVImportOptions) {
-	if s == nil || s.closed || s.ioBusy {
+	if s == nil || s.closed || s.ioBusy || s.dbSwitching {
 		return
 	}
 	s.ioBusy = true
@@ -112,7 +112,7 @@ func (s *session) importCSVNow(path string, opts CSVImportOptions) {
 
 // exportSessionCSV opens the export options, then a save dialog.
 func (a *App) exportSessionCSV(s *session) {
-	if s == nil || s.closed || s.ioBusy {
+	if s == nil || s.closed || s.ioBusy || s.dbSwitching {
 		return
 	}
 	keys := s.csvKeys()
@@ -155,17 +155,18 @@ func (a *App) viewCSVExport(c *ui.Context) {
 }
 
 func (a *App) pickCSVExport(s *session, keys []string, includeTTL bool) {
-	if s == nil || s.closed || s.ioBusy {
+	if s == nil || s.closed || s.ioBusy || s.dbSwitching {
 		return
 	}
 	s.ioBusy = true
 	s.setStatus("Choose a file for the export…")
+	title, filterName := a.tr("Export keys"), a.tr("CSV files")
 	go func() {
 		path, err := mygo.Dialog.Save(mygo.SaveDialogOptions{
 			Parent:      a.win,
-			Title:       a.tr("Export keys"),
+			Title:       title,
 			DefaultPath: "kivrix.csv",
-			Filters:     []mygo.FileFilter{{Name: a.tr("CSV files"), Extensions: []string{"csv"}}},
+			Filters:     []mygo.FileFilter{{Name: filterName, Extensions: []string{"csv"}}},
 		})
 		a.update(func() {
 			if s.closed {
@@ -243,16 +244,17 @@ func (a *App) viewCSVImport(c *ui.Context) {
 }
 
 func (a *App) pickCSVImport(s *session, opts CSVImportOptions) {
-	if s == nil || s.closed || s.ioBusy {
+	if s == nil || s.closed || s.ioBusy || s.dbSwitching {
 		return
 	}
 	s.ioBusy = true
 	s.setStatus("Choose a CSV file to import…")
+	title, filterName := a.tr("Import keys"), a.tr("CSV files")
 	go func() {
 		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
 			Parent:  a.win,
-			Title:   a.tr("Import keys"),
-			Filters: []mygo.FileFilter{{Name: a.tr("CSV files"), Extensions: []string{"csv"}}},
+			Title:   title,
+			Filters: []mygo.FileFilter{{Name: filterName, Extensions: []string{"csv"}}},
 		})
 		a.update(func() {
 			if s.closed {

@@ -1,8 +1,5 @@
 package app
 
-// Portions of the desktop layout and controls are adapted from kero.
-// Copyright (c) 2026 EGOIST. MIT License; see third_party/licenses/kero.txt.
-
 import (
 	"context"
 	"encoding/json"
@@ -54,6 +51,7 @@ type App struct {
 	updateDownloading bool
 	updateCancel      context.CancelFunc
 	updateReady       bool
+	updateRestarting  bool
 	updateBytes       int64
 	updateTotal       int64
 	updateErr         string
@@ -72,6 +70,7 @@ type App struct {
 	connIO            bool
 	connConnecting    bool
 	connTesting       bool
+	connTestGen       uint64
 	connTestResult    message
 	connTestErr       bool
 	restoring         bool
@@ -114,16 +113,19 @@ type App struct {
 	modalSessionID  string
 	renameOpen      bool
 	renameBusy      bool
+	renameGen       uint64
 	renameFrom      string
 	renameTo        string
 	renameErr       string
 	ttlOpen         bool
 	ttlBusy         bool
+	ttlGen          uint64
 	ttlKeys         []string
 	ttlSeconds      float64
 	ttlErr          string
 	newKeyOpen      bool
 	newKeyBusy      bool
+	newKeyGen       uint64
 	newKeyName      string
 	newKeyType      string
 	newKeyValue     string
@@ -182,26 +184,27 @@ func (a *App) selectOption(c *ui.Context, value *string, options []string, compa
 	}
 	selectBox := ui.SelectBase(c, value)
 	trigger := selectBox.Trigger.Row().Padding(4, 7).Gap(4).AlignItems(ui.Center).
-		Radius(6).Border(1, pal.divider).Background(pal.control).TextColor(pal.text)
+		Radius(pal.controlRadius).Border(1, pal.divider).Background(pal.control).TextColor(pal.text)
 	fontSize, itemPaddingY, itemPaddingX := float32(11), float32(5), float32(8)
 	if compact {
 		trigger.Height(26)
 	} else {
 		// Match TextInput's typography and padding so form controls align.
 		fontSize, itemPaddingY, itemPaddingX = theme.FontSize, theme.Space(1.5), theme.Space(2.5)
-		trigger.Padding(itemPaddingY, itemPaddingX).Radius(theme.Radius)
+		trigger.Padding(itemPaddingY, itemPaddingX).Radius(pal.controlRadius)
 	}
 	trigger.Children(func() {
 		ui.Text(c, label(*value)).FontSize(fontSize).Grow(1).MinWidth(0).SingleLine().Ellipsis("…")
 		ui.Icon(c, iconChevronDown).Size(fontSize-1, fontSize-1).Shrink(0).TextColor(pal.faint)
 	})
 	selectBox.Popup(func(panel ui.Element) {
-		panel.Padding(4).Radius(7).Background(pal.card).Border(1, pal.divider)
+		panel.Padding(4).Radius(pal.controlRadius + 1).Background(pal.card).Border(1, pal.divider).
+			Shadow(0, 6, 18, -6, pal.shadowStrong)
 		ui.Scroll(c).MaxHeight(280).Children(func() {
 			for _, option := range options {
-				item := selectBox.Item(option).Padding(itemPaddingY, itemPaddingX).Radius(4).Label(label(option))
+				item := selectBox.Item(option).Padding(itemPaddingY, itemPaddingX).Radius(pal.badgeRadius).Label(label(option))
 				if item.Highlighted() {
-					item.Background(pal.accent.Alpha(0.13))
+					item.Background(pal.accentSoft)
 				}
 				item.Children(func() {
 					ui.Text(c, label(option)).FontSize(fontSize).TextColor(pal.text).Grow(1).MinWidth(0).SingleLine().Ellipsis("…")
@@ -422,45 +425,17 @@ func (a *App) stopOtherLive(active int) {
 	}
 }
 
-// paletteFor applies the user's appearance preference over the system one.
+// paletteFor applies the user's style and appearance preference over the system polarity.
 func (a *App) paletteFor(c *ui.Context) *palette {
-	base := &lightPalette
-	if a.prefs.Theme == "Dark" || (a.prefs.Theme != "Light" && c.Theme().Dark) {
-		base = &darkPalette
-	}
-	p := *base
-	p.accent = accentColor(a.prefs.Accent, p.dark)
-	p.onAccent = ui.Hex("#ffffff")
-	p.selection = p.accent.Alpha(0.22)
-	if p.dark {
-		p.selection = p.accent.Alpha(0.28)
-	}
+	dark := a.prefs.Theme == "Dark" || (a.prefs.Theme != "Light" && c.Theme().Dark)
+	p := stylePalette(normalizeStyle(a.prefs.Style), dark)
 	return &p
 }
 
-func (a *App) windowVibrancy() mygo.Vibrancy {
-	if a.prefs.translucent() {
-		// WindowBackground is opaque on macOS; UnderWindow shows the
-		// blurred desktop and windows behind our transparent wash.
-		return mygo.VibrancyUnderWindow
-	}
-	return mygo.VibrancyNone
-}
-
 func (a *App) applyTheme() {
-	// The native material must follow the same appearance as our UI colors.
 	source := mygo.ThemeSource(strings.ToLower(a.prefs.Theme))
 	if mygo.Theme.Source() != source {
 		mygo.Theme.SetSource(source)
-	}
-}
-
-func (a *App) applyVibrancy() {
-	if a.win != nil {
-		a.win.SetVibrancy(a.windowVibrancy())
-	}
-	if a.settingsWin != nil {
-		a.settingsWin.SetVibrancy(a.windowVibrancy())
 	}
 }
 
@@ -468,8 +443,8 @@ func (a *App) applyVibrancy() {
 // dictionary, unlike MyGo's SearchField, which always says Search.
 func (a *App) searchField(c *ui.Context, pal *palette, value *string, placeholder string) ui.Element {
 	var in ui.Element
-	row := ui.Row(c).Grow(1).Height(30).Padding(0, 9).Gap(6).Radius(8).
-		Background(pal.control).Border(1, pal.cardBorder).AlignItems(ui.Center)
+	row := ui.Row(c).Grow(1).Height(29).Padding(0, 8).Gap(6).Radius(pal.controlRadius).
+		Background(pal.control).Border(1, pal.divider).AlignItems(ui.Center)
 	row.Children(func() {
 		ui.Icon(c, iconSearch).Size(13, 13).TextColor(pal.faint).Shrink(0)
 		in = ui.TextInputBase(c, value).Label(a.tr(placeholder)).Placeholder(a.tr(placeholder)).FontSize(12).
@@ -485,11 +460,15 @@ func (a *App) view(c *ui.Context) {
 	a.handleShortcuts(c)
 	a.rememberActiveSession()
 	pal := a.paletteFor(c)
-	c.SetTheme(borderless(c, pal))
+	c.SetTheme(kivrixTheme(c, pal))
 	a.backdrop(c, pal)
 	s := a.cur()
 	width, _ := c.Size()
-	sidebarMax := max(float32(240), min(float32(360), width-440))
+	railW := float32(0)
+	if pal.style == styleObsidian && s != nil {
+		railW = activityRailW
+	}
+	sidebarMax := max(float32(240), min(float32(360), width-railW-440))
 	a.prefs.SidebarWidth = min(max(a.prefs.SidebarWidth, 240), sidebarMax)
 	ui.Column(c).Fill().Children(func() {
 		a.viewTopBar(c, pal)
@@ -503,6 +482,9 @@ func (a *App) view(c *ui.Context) {
 		shown := row.AnimateTo("sidebar", target, sidebarMotion)
 		visibleWidth := float32(math.Round(float64(a.prefs.SidebarWidth * shown)))
 		row.Children(func() {
+			if pal.style == styleObsidian && s != nil {
+				a.viewActivityRail(c, pal, s)
+			}
 			ui.Row(c.Key("sidebar-clip")).Width(visibleWidth).Shrink(0).AlignItems(ui.Stretch).
 				ClipX().Disabled(hidden).Children(func() {
 				if visibleWidth > 0 {
@@ -518,32 +500,62 @@ func (a *App) view(c *ui.Context) {
 			}
 			a.viewMain(c.Key("main"), pal, s, resizeMax)
 		})
+		if pal.style == styleObsidian || pal.style == styleTerminal {
+			a.viewTelemetryFooter(c, pal, s)
+		}
 	})
+	if s != nil {
+		s.watchSelection()
+	}
 	a.viewDialogs(c)
 }
 
-// viewSidebar is the connections column on the connection screen, the
-// keyspace when a session is active. Like kero's left sidebar it sits
-// directly on the window wash, not on an opaque card.
+// viewSidebar builds the left column: saved connections or the active keyspace.
 func (a *App) viewSidebar(c *ui.Context, pal *palette, s *session) {
-	ui.Column(c).Fill().MinWidth(0).
-		Padding(0, 0, cardGap, cardGap).Children(func() {
+	body := func() {
+		if pal.style == styleTerminal {
+			if s != nil {
+				sectionTag(c, pal, "01", a.tr("Keys"), fmt.Sprintf("%d", s.keys.count))
+			} else {
+				sectionTag(c, pal, "01", a.tr("Connections"), fmt.Sprintf("%d", len(a.profiles)))
+			}
+		}
 		if s != nil {
 			a.viewKeySidebar(c, pal, s)
 		} else {
 			a.viewConnSidebar(c, pal)
 		}
-	})
+	}
+	if pal.style == styleBento {
+		ui.Column(c).Fill().MinWidth(0).Padding(0, 0, pal.gutter, pal.gutter).Children(func() {
+			surfacePanel(ui.Column(c.Key("sidebar-panel")).Grow(1).MinHeight(0), pal, pal.sidebar).Children(body)
+		})
+		return
+	}
+	ui.Column(c).Fill().MinWidth(0).Background(pal.sidebar).
+		BorderWidth(0, 1, 0, 0).BorderColor(pal.divider).Children(body)
 }
 
-// viewMain is the working card.
+// viewMain is the primary working pane (with optional Bento companion drawer).
 func (a *App) viewMain(c *ui.Context, pal *palette, s *session, sidebarMax float32) {
-	ui.Column(c).Grow(1).MinWidth(0).Padding(0, cardGap, cardGap, cardGap).Children(func() {
-		card := raised(ui.Column(c.Key("card")).Grow(1).MinHeight(0).Radius(cardRadius).
-			Background(pal.card).Clip(), pal)
+	outer := ui.Column(c).Grow(1).MinWidth(0)
+	if pal.style == styleBento {
+		outer.Padding(0, pal.gutter, pal.gutter, pal.gutter).Gap(pal.gutter)
+	}
+	outer.Children(func() {
+		card := surfacePanel(ui.Column(c.Key("card")).Grow(1).MinHeight(0), pal, pal.card)
 		card.Children(func() {
 			if s != nil {
-				a.viewWorkTabs(c, pal, s)
+				if pal.style == styleTerminal {
+					right := s.cfg.dbLabel(s.db)
+					if s.tool == "browser" && s.valKey != "" {
+						right = displayKey(s.valKey)
+					}
+					sectionTag(c, pal, "02", a.toolDisplayName(s.tool), right)
+				}
+				if pal.style != styleObsidian {
+					a.viewWorkTabs(c, pal, s)
+				}
 				a.viewTransferProgress(c, pal, s)
 				if s.tool == "browser" {
 					a.viewValueCard(c, pal, s)
@@ -551,17 +563,31 @@ func (a *App) viewMain(c *ui.Context, pal *palette, s *session, sidebarMax float
 					a.viewTool(c, pal, s)
 				}
 			} else {
+				if pal.style == styleTerminal {
+					sectionTag(c, pal, "02", a.tr("Connections"), "")
+				}
 				a.viewConnCard(c, pal)
 			}
-			a.viewCardStatus(c, pal, s)
+			if pal.style == styleAtelier || pal.style == styleBento {
+				a.viewCardStatus(c, pal, s)
+			}
 		})
+		if pal.style == styleBento && s != nil && s.bentoDrawerOpen && s.tool != "cli" {
+			a.viewBentoConsoleDrawer(c, pal, s)
+		}
 		if sidebarMax > 0 {
 			a.resizeSidebar(c, pal, sidebarMax)
 		}
 	})
-	if s != nil {
-		s.watchSelection()
+}
+
+func (a *App) toolDisplayName(id string) string {
+	for _, t := range workTools {
+		if t.id == id {
+			return a.tr(t.label)
+		}
 	}
+	return a.tr("Browser")
 }
 
 func (a *App) viewKeySidebar(c *ui.Context, pal *palette, s *session) {
@@ -602,7 +628,7 @@ func (a *App) viewKeySidebar(c *ui.Context, pal *palette, s *session) {
 		})
 		field := a.searchField(c, pal, &s.search, "Filter keys").FontSize(c.Theme().FontSize)
 		if s.focusSearch {
-			field = field.AutoFocus()
+			field = field.Focus()
 			s.focusSearch = false
 		}
 		if field.Changed() {
@@ -610,15 +636,13 @@ func (a *App) viewKeySidebar(c *ui.Context, pal *palette, s *session) {
 		}
 		a.viewKeyFilters(c, pal, s)
 	})
-	// The Outline draws its chosen row in the theme's accent. Give this
-	// tree a white accent so the whole row, arrow included, is white; the
-	// row itself paints no second background.
 	base := c.Theme()
 	side := *base
-	side.Accent, side.AccentText = pal.card, pal.text
-	side.SurfaceHover = pal.card
+	side.Accent, side.AccentText = pal.rowSelected, pal.text
+	side.SurfaceHover = pal.rowHover
 	side.Focus = ui.Transparent
 	c.SetTheme(&side)
+	s.outline.List.KeepAccent = true
 	ui.Outline(c, &s.outline, s.keys.rootPaths(), s.keys.childPaths, func(path string) {
 		a.keyRow(c, pal, s, path)
 	}).Grow(1).FocusRing(false)
@@ -681,12 +705,18 @@ func (a *App) keyRow(c *ui.Context, pal *palette, s *session, path string) {
 	}
 	selected := s.sel.Has(path)
 	binary := !utf8.ValidString(path)
-	row := ui.Row(c).Height(28).Padding(0, 6).Gap(6).Radius(6).AlignItems(ui.Center).Grow(1).FocusRing(false)
+	row := ui.Row(c).Height(27).Padding(0, 6).Gap(6).Radius(pal.controlRadius).AlignItems(ui.Center).Grow(1).FocusRing(false)
 	text, iconColor := pal.text, pal.muted
 	badge, badgeBg := pal.muted, pal.chip
+	if selected && n.isKey {
+		accent := pal.accent
+		row.DrawOver(func(p *ui.Painter, r ui.Rect) {
+			p.Fill(ui.Rect{X: r.X, Y: r.Y + 4, W: 2, H: max(2, r.H-8)}, accent, 1)
+		})
+	}
 	row.Children(func() {
 		if s.checkMode && n.isKey {
-			box := ui.Box(c).Size(14, 14).Radius(3).Border(1, pal.faint)
+			box := ui.Box(c).Size(14, 14).Radius(pal.badgeRadius).Border(1, pal.faint)
 			if selected {
 				box.Background(pal.accent).Border(0, ui.Transparent).Center()
 			}
@@ -696,21 +726,30 @@ func (a *App) keyRow(c *ui.Context, pal *palette, s *session, path string) {
 				}
 			})
 		}
-		icon := iconKey
-		color := iconColor
-		if len(n.children) > 0 {
-			icon = iconFolder
-			color = iconColor.Alpha(0.8)
+		if pal.style == styleTerminal && n.isKey && s.valKey == path && s.val.Type != "" && s.val.Type != "none" {
+			tc := typeColor(s.val.Type, pal)
+			ui.Text(c, shortTypeCode(s.val.Type)).Font("monospace").FontSize(9.5).FontWeight(700).
+				TextColor(tc).Padding(1, 3).Radius(pal.badgeRadius).Background(tc.Alpha(0.16)).Shrink(0)
+		} else {
+			icon := iconKey
+			color := iconColor
+			if len(n.children) > 0 {
+				icon = iconFolder
+				color = iconColor.Alpha(0.85)
+			}
+			ui.Icon(c, icon).Size(13, 13).TextColor(color)
 		}
-		ui.Icon(c, icon).Size(13, 13).TextColor(color)
-		ui.Text(c, displayKey(n.name)).FontSize(12.5).TextColor(text).Grow(1).SingleLine()
+		lbl := ui.Text(c, displayKey(n.name)).FontSize(12.5).TextColor(text).Grow(1).SingleLine()
+		if pal.monoTitles {
+			lbl.Font("monospace").FontSize(11.5)
+		}
 		if binary {
-			ui.Text(c, "BIN").FontSize(11).FontWeight(650).TextColor(iconColor).Padding(1, 4).
-				Radius(4).Background(badgeBg)
+			ui.Text(c, "BIN").Font("monospace").FontSize(10).FontWeight(650).TextColor(iconColor).Padding(1, 4).
+				Radius(pal.badgeRadius).Background(badgeBg)
 		}
 		if len(n.children) > 0 {
-			ui.Textf(c, "%d", n.keyCount).FontSize(11).FontWeight(600).
-				TextColor(badge).Padding(1, 5).Radius(4).Background(badgeBg)
+			ui.Textf(c, "%d", n.keyCount).Font("monospace").FontSize(10.5).FontWeight(600).
+				TextColor(badge).Padding(1, 5).Radius(pal.badgeRadius).Background(badgeBg)
 		}
 	})
 	if row.Clicked() {
@@ -756,76 +795,192 @@ func (a *App) keyRow(c *ui.Context, pal *palette, s *session, path string) {
 }
 
 func (a *App) viewValueCard(c *ui.Context, pal *palette, s *session) {
-	ui.Row(c).Height(cardHeaderH).Shrink(0).Padding(0, 14).Gap(8).AlignItems(ui.Center).Children(func() {
-		if s.valKey == "" {
-			ui.Text(c, a.tr("Value")).FontSize(14).FontWeight(600).TextColor(pal.text)
-			ui.Text(c, a.tr("Select a key in the sidebar")).FontSize(11.5).TextColor(pal.faint).SingleLine()
-		} else {
-			if s.val.Type != "" && s.val.Type != "none" {
-				typeTag(c, s.val.Type, pal)
-			}
-			ui.Text(c, displayKey(s.valKey)).FontSize(12.5).FontWeight(550).TextColor(pal.text).
-				SingleLine().Ellipsis("…").Grow(1).Tooltip(displayKey(s.valKey))
-			if s.val.TTL >= 0 {
-				ui.Text(c, "TTL "+formatTTL(s.val.TTL)).FontSize(11).TextColor(pal.faint)
-			}
-		}
-		ui.Spacer(c)
-		if s.valKey != "" {
-			if s.val.Type == "string" || s.val.Type == "json" {
-				label := a.tr("Save")
-				if s.valueSaving {
-					label = a.tr("Saving…")
+	winW, _ := c.Size()
+	atelierInspector := pal.style == styleAtelier && s.valKey != "" &&
+		s.val.Type != "" && s.val.Type != "none" && winW >= 960 && !s.valueFull
+
+	body := func() {
+		ui.Row(c).Height(cardHeaderH).Shrink(0).Padding(0, 14).Gap(8).AlignItems(ui.Center).
+			BorderWidth(0, 0, 1, 0).BorderColor(pal.divider).Children(func() {
+			if s.valKey == "" {
+				t := ui.Text(c, a.tr("Value")).FontSize(13.5).FontWeight(650).TextColor(pal.text)
+				if pal.monoTitles {
+					t.Font("monospace").FontSize(12.5)
 				}
-				if s.editorModified() {
-					smallBadge(c, a.tr("Unsaved"), pal).TextColor(pal.warning)
+				ui.Text(c, a.tr("Select a key in the sidebar")).FontSize(11.5).TextColor(pal.faint).SingleLine()
+			} else {
+				if !atelierInspector && s.val.Type != "" && s.val.Type != "none" {
+					typeTag(c, s.val.Type, pal)
 				}
-				if textButton(c, "value-save", label, s.editorModified(), false, pal).
-					Disabled(!s.canSaveValue() || !s.editorModified()).Clicked() {
-					s.saveString()
+				keyTxt := ui.Text(c, displayKey(s.valKey)).Font("monospace").FontSize(12.5).FontWeight(600).TextColor(pal.text).
+					SingleLine().Ellipsis("…").Grow(1).Tooltip(displayKey(s.valKey))
+				_ = keyTxt
+				if !atelierInspector && s.val.TTL >= 0 {
+					ui.Text(c, "TTL "+formatTTL(s.val.TTL)).Font("monospace").FontSize(11).TextColor(pal.muted).
+						Padding(2, 6).Radius(pal.badgeRadius).Background(pal.chip)
 				}
 			}
-			if !s.cfg.ReadOnly && s.val.Type != "stream" && canAddRow(s.val.Type) && s.valRowSel >= 0 {
-				row := s.valRowSel
-				iconButton(c, "value-edit-row", iconPencil, a.tr("Edit selected row"), pal, func() {
-					a.openRowEdit(s, row)
+			if s.valKey == "" {
+				ui.Spacer(c)
+			}
+			if s.valKey != "" {
+				if s.val.Type == "string" || s.val.Type == "json" {
+					label := a.tr("Save")
+					if s.valueSaving {
+						label = a.tr("Saving…")
+					}
+					if s.editorModified() {
+						smallBadge(c, a.tr("Unsaved"), pal).TextColor(pal.warning)
+					}
+					if textButton(c, "value-save", label, s.editorModified(), false, pal).
+						Disabled(!s.canSaveValue() || !s.editorModified()).Clicked() {
+						s.saveString()
+					}
+				}
+				if !s.cfg.ReadOnly && s.val.Type != "stream" && canAddRow(s.val.Type) && s.valRowSel >= 0 {
+					row := s.valRowSel
+					iconButton(c, "value-edit-row", iconPencil, a.tr("Edit selected row"), pal, func() {
+						a.openRowEdit(s, row)
+					})
+				}
+				copyLabel := "Copy value"
+				if s.val.PreviewOnly {
+					copyLabel = "Copy preview"
+				}
+				iconButton(c, "value-copy", iconCopy, a.tr(copyLabel), pal, func() {
+					a.copyValue(c, s)
+				})
+				fullIcon := iconMaximize
+				if s.valueFull {
+					fullIcon = iconRestore
+				}
+				iconButton(c, "value-fullscreen", fullIcon, a.tr("Toggle value fullscreen"), pal, func() {
+					s.valueFull = !s.valueFull
+				})
+				iconButton(c, "value-reload", iconRefresh, a.tr("Reload value"), pal, func() {
+					s.loadValue(s.valKey)
 				})
 			}
-			copyLabel := "Copy value"
-			if s.val.PreviewOnly {
-				copyLabel = "Copy preview"
-			}
-			iconButton(c, "value-copy", iconCopy, a.tr(copyLabel), pal, func() {
-				a.copyValue(c, s)
-			})
-			fullIcon := iconMaximize
-			if s.valueFull {
-				fullIcon = iconRestore
-			}
-			iconButton(c, "value-fullscreen", fullIcon, a.tr("Toggle value fullscreen"), pal, func() {
-				s.valueFull = !s.valueFull
-			})
-			iconButton(c, "value-reload", iconRefresh, a.tr("Reload value"), pal, func() {
-				s.loadValue(s.valKey)
-			})
+		})
+		if s.val.Type != "" && s.val.Type != "none" {
+			a.viewValueToolbar(c, pal, s, atelierInspector)
 		}
+		a.viewValueBody(c, pal, s)
+		if s.groupsOpen && s.val.Type == "stream" {
+			a.viewStreamGroups(c, pal, s)
+		}
+		if s.trimOpen && s.val.Type == "stream" {
+			a.viewStreamTrim(c, pal, s)
+		}
+	}
+
+	if atelierInspector {
+		ui.Row(c).Grow(1).MinHeight(0).AlignItems(ui.Stretch).Children(func() {
+			ui.Column(c).Grow(1).MinWidth(0).Children(body)
+			a.viewAtelierInspector(c, pal, s)
+		})
+		return
+	}
+	body()
+}
+
+// viewAtelierInspector is Atelier Paper's right-side key metadata & TTL drawer.
+func (a *App) viewAtelierInspector(c *ui.Context, pal *palette, s *session) {
+	ui.Column(c.Key("atelier-inspector")).Width(inspectorRailW).Shrink(0).
+		Background(pal.sidebar).BorderWidth(0, 0, 0, 1).BorderColor(pal.divider).
+		Padding(14, 14).Gap(14).Children(func() {
+		ui.Column(c).Gap(8).Children(func() {
+			ui.Text(c, strings.ToUpper(a.tr("Key metadata"))).Font("monospace").FontSize(10).FontWeight(650).TextColor(pal.faint)
+			ui.Row(c).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, a.tr("Type")).FontSize(11.5).TextColor(pal.muted).Grow(1)
+				typeTag(c, s.val.Type, pal)
+			})
+			if meta := s.valMeta(); meta != "" {
+				ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
+					ui.Text(c, a.tr("Size")).FontSize(11.5).TextColor(pal.muted).Shrink(0)
+					ui.Text(c, meta).Font("monospace").FontSize(11).TextColor(pal.text).Grow(1).TextAlign(ui.End).SingleLine().Ellipsis("…").Tooltip(meta)
+				})
+			}
+		})
+
+		ui.Box(c).Height(1).Background(pal.divider).Shrink(0)
+
+		ui.Column(c).Gap(7).Children(func() {
+			ttlLabel := a.tr("No expiry")
+			ttlFrac := float32(1)
+			barColor := pal.success
+			if s.val.TTL >= 0 {
+				ttlLabel = formatTTL(s.val.TTL)
+				// Show urgency smoothly: < 5m warning, else theme accent.
+				if s.val.TTL < 5*time.Minute {
+					barColor = pal.warning
+					ttlFrac = max(0.08, float32(s.val.TTL.Seconds()/300))
+				} else if s.val.TTL < 24*time.Hour {
+					barColor = pal.accent
+					ttlFrac = max(0.18, min(1, float32(s.val.TTL.Hours()/24)))
+				} else {
+					barColor = pal.accent
+					ttlFrac = 0.88
+				}
+			}
+			ui.Row(c).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, "TTL").Font("monospace").FontSize(10).FontWeight(650).TextColor(pal.faint).Grow(1)
+				ui.Text(c, ttlLabel).Font("monospace").FontSize(11.5).FontWeight(600).TextColor(pal.text)
+			})
+			trackBg := pal.control
+			ui.Box(c).Height(5).Draw(func(p *ui.Painter, r ui.Rect) {
+				p.Fill(r, trackBg, 2.5)
+				p.Fill(ui.Rect{X: r.X, Y: r.Y, W: r.W * ttlFrac, H: r.H}, barColor, 2.5)
+			})
+			if textButton(c, "inspector-ttl", a.tr("Set TTL…"), false, false, pal).FillWidth().Disabled(s.cfg.ReadOnly).Clicked() {
+				a.openTTL(s, []string{s.valKey})
+			}
+		})
+
+		ui.Box(c).Height(1).Background(pal.divider).Shrink(0)
+
+		ui.Column(c).Gap(8).Children(func() {
+			ui.Text(c, strings.ToUpper(a.tr("Format"))).Font("monospace").FontSize(10).FontWeight(650).TextColor(pal.faint)
+			if a.selectOption(c.Key("inspector-format"), &s.valFormat, valueFormats, true).
+				Disabled(s.editorModified() || s.valueSaving || s.val.PreviewOnly).FillWidth().Label(a.tr("Format")).Tooltip(a.tr("Format")).Changed() {
+				if s.val.Type == "string" || s.val.Type == "json" {
+					s.prepareDecodedEditor(s.rawString())
+				}
+			}
+			ui.Text(c, strings.ToUpper(a.tr("Decode"))).Font("monospace").FontSize(10).FontWeight(650).TextColor(pal.faint)
+			if a.selectOption(c.Key("inspector-decode"), &s.valDecode, s.decodeChoices(), true).
+				Disabled(s.editorModified() || s.valueSaving || s.val.PreviewOnly).FillWidth().Label(a.tr("Decode")).Tooltip(a.tr("Decode")).Changed() {
+				if s.val.Type == "string" || s.val.Type == "json" {
+					s.prepareDecodedEditor(s.rawString())
+				}
+			}
+		})
+
+		ui.Spacer(c)
+
+		ui.Column(c).Gap(6).Children(func() {
+			if utf8.ValidString(s.valKey) {
+				if textButton(c, "inspector-rename", a.tr("Rename…"), false, false, pal).FillWidth().Disabled(s.cfg.ReadOnly).Clicked() {
+					a.openRename(s, s.valKey)
+				}
+			}
+			if textButton(c, "inspector-delete", a.tr("Delete Key…"), false, true, pal).FillWidth().Disabled(s.cfg.ReadOnly).Clicked() {
+				a.askDeleteKey(s, s.valKey)
+			}
+		})
 	})
-	if s.val.Type != "" && s.val.Type != "none" {
-		a.viewValueToolbar(c, pal, s)
-	}
-	a.viewValueBody(c, pal, s)
-	if s.groupsOpen && s.val.Type == "stream" {
-		a.viewStreamGroups(c, pal, s)
-	}
-	if s.trimOpen && s.val.Type == "stream" {
-		a.viewStreamTrim(c, pal, s)
-	}
 }
 
 // viewValueToolbar holds the value's filter, display format, decoder and
-// paging controls.
-func (a *App) viewValueToolbar(c *ui.Context, pal *palette, s *session) {
-	ui.Row(c).Height(34).Shrink(0).Padding(0, 12).Gap(6).AlignItems(ui.Center).Children(func() {
+// paging controls. When hideCodecs is true (Atelier's right inspector drawer
+// owns Format/Decode), only collection filter/row controls are shown.
+func (a *App) viewValueToolbar(c *ui.Context, pal *palette, s *session, hideCodecs bool) {
+	isCollection := s.val.Type == "hash" || s.val.Type == "list" || s.val.Type == "set" || s.val.Type == "zset" || s.val.Type == "stream"
+	if hideCodecs && !isCollection {
+		return
+	}
+	ui.Row(c).Height(36).Shrink(0).Padding(0, 12).Gap(6).AlignItems(ui.Center).
+		BorderWidth(0, 0, 1, 0).BorderColor(pal.divider).Children(func() {
 		switch s.val.Type {
 		case "hash":
 			if a.searchField(c, pal, &s.valQuery, "Filter fields").Grow(1).MinWidth(80).Changed() {
@@ -849,14 +1004,16 @@ func (a *App) viewValueToolbar(c *ui.Context, pal *palette, s *session) {
 		default:
 			ui.Spacer(c)
 		}
-		if a.selectOption(c, &s.valFormat, valueFormats, true).Disabled(s.editorModified() || s.valueSaving || s.val.PreviewOnly).Width(94).Label(a.tr("Format")).Tooltip(a.tr("Format")).Changed() {
-			if s.val.Type == "string" || s.val.Type == "json" {
-				s.prepareDecodedEditor(s.rawString())
+		if !hideCodecs {
+			if a.selectOption(c, &s.valFormat, valueFormats, true).Disabled(s.editorModified() || s.valueSaving || s.val.PreviewOnly).Width(94).Label(a.tr("Format")).Tooltip(a.tr("Format")).Changed() {
+				if s.val.Type == "string" || s.val.Type == "json" {
+					s.prepareDecodedEditor(s.rawString())
+				}
 			}
-		}
-		if a.selectOption(c, &s.valDecode, s.decodeChoices(), true).Disabled(s.editorModified() || s.valueSaving || s.val.PreviewOnly).Width(150).Label(a.tr("Decode")).Tooltip(a.tr("Decode")).Changed() {
-			if s.val.Type == "string" || s.val.Type == "json" {
-				s.prepareDecodedEditor(s.rawString())
+			if a.selectOption(c, &s.valDecode, s.decodeChoices(), true).Disabled(s.editorModified() || s.valueSaving || s.val.PreviewOnly).Width(150).Label(a.tr("Decode")).Tooltip(a.tr("Decode")).Changed() {
+				if s.val.Type == "string" || s.val.Type == "json" {
+					s.prepareDecodedEditor(s.rawString())
+				}
 			}
 		}
 		if s.val.Type == "stream" {
@@ -1377,6 +1534,7 @@ func (a *App) openRenameNow(s *session, key string) {
 		return
 	}
 	a.modalSessionID = s.id
+	a.renameGen++
 	a.renameOpen, a.ttlOpen, a.newKeyOpen, a.rowOpen = true, false, false, false
 	a.renameFrom, a.renameTo, a.renameErr, a.renameBusy = key, key, "", false
 }
@@ -1390,6 +1548,7 @@ func (a *App) openTTL(s *session, keys []string) {
 		return
 	}
 	a.modalSessionID = s.id
+	a.ttlGen++
 	a.renameOpen, a.ttlOpen, a.newKeyOpen, a.rowOpen = false, true, false, false
 	a.ttlKeys = append([]string(nil), keys...)
 	a.ttlErr, a.ttlBusy = "", false
@@ -1416,6 +1575,7 @@ func (a *App) openNewKeyNow(s *session) {
 		return
 	}
 	a.modalSessionID = s.id
+	a.newKeyGen++
 	a.renameOpen, a.ttlOpen, a.newKeyOpen, a.rowOpen = false, false, true, false
 	a.newKeyName, a.newKeyType, a.newKeyValue = "", "string", ""
 	a.newKeyTTL, a.newKeyErr, a.newKeyBusy = 0, "", false
@@ -1629,15 +1789,13 @@ func (a *App) clearStatus() {
 	a.status, a.statusErr = message{}, false
 }
 
-// viewCardStatus is the footer of the working card: the latest operation's
-// message, or a quiet status, with a dot and a way to dismiss an error.
-func (a *App) viewCardStatus(c *ui.Context, pal *palette, s *session) {
+func (a *App) statusSummary(pal *palette, s *session) (msg string, color ui.Color, dismissible bool) {
 	stored, isErr := a.status, a.statusErr
 	if s != nil {
 		stored, isErr = s.status, s.statusErr
 	}
-	msg := stored.text(a)
-	color := pal.muted
+	msg = stored.text(a)
+	color = pal.muted
 	switch {
 	case isErr:
 		color = pal.danger
@@ -1652,15 +1810,70 @@ func (a *App) viewCardStatus(c *ui.Context, pal *palette, s *session) {
 	default:
 		color = pal.success
 	}
-	ui.Row(c).Height(28).Shrink(0).Padding(0, 12).Gap(7).AlignItems(ui.Center).Children(func() {
+	dismissible = msg != "" && ((s != nil && s.status.key != "") || (s == nil && a.status.key != ""))
+	return msg, color, dismissible
+}
+
+// viewCardStatus is the integrated footer for Atelier Paper and Bento Command.
+func (a *App) viewCardStatus(c *ui.Context, pal *palette, s *session) {
+	msg, color, dismissible := a.statusSummary(pal, s)
+	ui.Row(c).Height(28).Shrink(0).Padding(0, 12).Gap(7).AlignItems(ui.Center).
+		BorderWidth(1, 0, 0, 0).BorderColor(pal.divider).Children(func() {
 		statusDot(c, color)
 		ui.Text(c, msg).FontSize(11.5).TextColor(color).SingleLine().Grow(1).Tooltip(msg)
 		if s != nil && s.tool == "browser" && s.valKey != "" {
 			if meta := s.valMeta(); meta != "" {
-				ui.Text(c, meta).FontSize(11).TextColor(pal.faint).SingleLine().Tooltip(meta)
+				ui.Text(c, meta).Font("monospace").FontSize(11).TextColor(pal.faint).SingleLine().Tooltip(meta)
 			}
 		}
-		if msg != "" && ((s != nil && s.status.key != "") || (s == nil && a.status.key != "")) {
+		if dismissible {
+			iconButton(c, "status-dismiss", iconClose, a.tr("Dismiss"), pal, func() {
+				if s != nil {
+					s.clearStatus()
+				} else {
+					a.clearStatus()
+				}
+			})
+		}
+	})
+}
+
+// viewTelemetryFooter is the full-width bottom status bar for Obsidian Bench and Terminal Grid.
+func (a *App) viewTelemetryFooter(c *ui.Context, pal *palette, s *session) {
+	msg, color, dismissible := a.statusSummary(pal, s)
+	winW, _ := c.Size()
+	bg := pal.rail
+	if pal.style == styleTerminal {
+		bg = pal.topbar
+	}
+	ui.Row(c.Key("telemetry-footer")).Height(26).Shrink(0).Padding(0, 12).Gap(10).AlignItems(ui.Center).
+		Background(bg).BorderWidth(1, 0, 0, 0).BorderColor(pal.divider).Children(func() {
+		statusDot(c, color)
+		ui.Text(c, msg).Font("monospace").FontSize(11).TextColor(color).SingleLine().Grow(1).Ellipsis("…").Tooltip(msg)
+		if pal.style == styleTerminal && winW >= 920 {
+			for _, hint := range []struct{ key, name string }{
+				{shortcutKey(false, "K"), "PALETTE"},
+				{shortcutKey(false, "B"), "TREE"},
+				{shortcutKey(false, "R"), "SCAN"},
+			} {
+				ui.Row(c).Gap(4).AlignItems(ui.Center).Shrink(0).Children(func() {
+					ui.Text(c, hint.key).Font("monospace").FontSize(10).FontWeight(700).TextColor(pal.text)
+					ui.Text(c, hint.name).Font("monospace").FontSize(10).TextColor(pal.faint)
+				})
+			}
+		}
+		if s != nil {
+			if s.tool == "browser" && s.valKey != "" {
+				if meta := s.valMeta(); meta != "" {
+					ui.Text(c, meta).Font("monospace").FontSize(10.5).TextColor(pal.muted).SingleLine().Tooltip(meta)
+				}
+			}
+			if s.cfg.ReadOnly {
+				ui.Text(c, a.tr("Read-only")).Font("monospace").FontSize(10.5).FontWeight(650).TextColor(pal.warning).SingleLine()
+			}
+			ui.Text(c, s.cfg.dbLabel(s.db)).Font("monospace").FontSize(10.5).TextColor(pal.faint).SingleLine()
+		}
+		if dismissible {
 			iconButton(c, "status-dismiss", iconClose, a.tr("Dismiss"), pal, func() {
 				if s != nil {
 					s.clearStatus()
@@ -1736,6 +1949,9 @@ func (a *App) viewRename(c *ui.Context) {
 		return
 	}
 	submit := func() {
+		if a.renameBusy {
+			return
+		}
 		name := strings.TrimSpace(a.renameTo)
 		if name == "" {
 			a.renameErr = "A name is required."
@@ -1747,7 +1963,12 @@ func (a *App) viewRename(c *ui.Context) {
 		}
 		a.renameBusy = true
 		a.renameErr = ""
+		a.renameGen++
+		gen, sid := a.renameGen, s.id
 		s.renameKey(a.renameFrom, name, func(err error) {
+			if a.renameGen != gen || a.modalSessionID != sid {
+				return
+			}
 			a.renameBusy = false
 			if err != nil {
 				a.renameErr = err.Error()
@@ -1761,7 +1982,7 @@ func (a *App) viewRename(c *ui.Context) {
 			ui.Text(c, a.tr("Rename key")).FontSize(15).FontWeight(650).TextColor(pal.text)
 			ui.Text(c, a.renameFrom).FontSize(11).TextColor(pal.faint).SingleLine().Ellipsis("…")
 			ui.Field(c, a.tr("New name"), func() {
-				if ui.TextInput(c, &a.renameTo).Width(340).Submitted() {
+				if ui.TextInput(c, &a.renameTo).Disabled(a.renameBusy).Width(340).Submitted() {
 					submit()
 				}
 			})
@@ -1795,9 +2016,17 @@ func (a *App) viewTTL(c *ui.Context) {
 		return
 	}
 	submit := func() {
+		if a.ttlBusy {
+			return
+		}
 		a.ttlBusy = true
 		a.ttlErr = ""
+		a.ttlGen++
+		gen, sid := a.ttlGen, s.id
 		s.setTTL(a.ttlKeys, int64(a.ttlSeconds), func(err error) {
+			if a.ttlGen != gen || a.modalSessionID != sid {
+				return
+			}
 			a.ttlBusy = false
 			if err != nil {
 				a.ttlErr = err.Error()
@@ -1845,6 +2074,9 @@ func (a *App) viewNewKey(c *ui.Context) {
 	}
 	types := []string{"string", "json", "hash", "list", "set", "zset"}
 	submit := func() {
+		if a.newKeyBusy {
+			return
+		}
 		name := strings.TrimSpace(a.newKeyName)
 		if name == "" {
 			a.newKeyErr = "A key name is required."
@@ -1852,7 +2084,12 @@ func (a *App) viewNewKey(c *ui.Context) {
 		}
 		a.newKeyBusy = true
 		a.newKeyErr = ""
+		a.newKeyGen++
+		gen, sid := a.newKeyGen, s.id
 		s.createKey(name, a.newKeyType, a.newKeyValue, int64(a.newKeyTTL), func(err error) {
+			if a.newKeyGen != gen || a.modalSessionID != sid {
+				return
+			}
 			a.newKeyBusy = false
 			if err != nil {
 				a.newKeyErr = err.Error()
@@ -1889,7 +2126,7 @@ func (a *App) viewNewKey(c *ui.Context) {
 				}
 				label := a.tr("Create")
 				if a.newKeyBusy {
-					label = "Creating…"
+					label = a.tr("Creating…")
 				}
 				if textButton(c, "new-key-ok", label, true, false, pal).Disabled(a.newKeyBusy).Clicked() {
 					submit()
@@ -1939,7 +2176,11 @@ func (a *App) viewRowDialog(c *ui.Context) {
 	case "stream":
 		title = a.tr("Add entry")
 	}
+	rowLocked := a.row.loading || a.row.loadFailed || (r.mode == "edit" && r.typ != "stream" && !a.row.codec.editable())
 	submit := func() {
+		if a.row.busy || rowLocked {
+			return
+		}
 		edit := a.row
 		if !edit.bulk && edit.typ == "hash" && strings.TrimSpace(edit.field) == "" {
 			a.row.err = "A field name is required."
@@ -2011,25 +2252,25 @@ func (a *App) viewRowDialog(c *ui.Context) {
 				switch r.typ {
 				case "hash":
 					ui.Field(c, a.tr("Field"), func() {
-						ui.TextInput(c, &a.row.field).Width(360)
+						ui.TextInput(c, &a.row.field).ReadOnly(rowLocked).Width(360)
 					})
 					ui.Field(c, a.tr("Value"), func() {
-						ui.TextArea(c, &a.row.value).ReadOnly(a.row.loading).Width(360).Height(90)
+						ui.TextArea(c, &a.row.value).ReadOnly(rowLocked).Width(360).Height(90)
 					})
 				case "list":
 					ui.Field(c, a.tr("Value"), func() {
-						ui.TextArea(c, &a.row.value).ReadOnly(a.row.loading).Width(360).Height(90)
+						ui.TextArea(c, &a.row.value).ReadOnly(rowLocked).Width(360).Height(90)
 					})
 				case "set":
 					ui.Field(c, a.tr("Member"), func() {
-						ui.TextInput(c, &a.row.member).ReadOnly(a.row.loading).Width(360)
+						ui.TextInput(c, &a.row.member).ReadOnly(rowLocked).Width(360)
 					})
 				case "zset":
 					ui.Field(c, a.tr("Member"), func() {
-						ui.TextInput(c, &a.row.member).ReadOnly(a.row.loading).Width(360)
+						ui.TextInput(c, &a.row.member).ReadOnly(rowLocked).Width(360)
 					})
 					ui.Field(c, a.tr("Score"), func() {
-						ui.TextInput(c, &a.row.score).Width(140)
+						ui.TextInput(c, &a.row.score).ReadOnly(rowLocked).Width(140)
 					})
 				case "stream":
 					ui.Field(c, a.tr("Entry ID"), func() {
@@ -2055,7 +2296,7 @@ func (a *App) viewRowDialog(c *ui.Context) {
 				if a.row.busy {
 					label = a.tr("Saving…")
 				}
-				if textButton(c, "row-ok", label, true, false, pal).Disabled(a.row.busy || a.row.loading).Clicked() {
+				if textButton(c, "row-ok", label, true, false, pal).Disabled(a.row.busy || rowLocked).Clicked() {
 					submit()
 				}
 			})

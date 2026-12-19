@@ -4,9 +4,11 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/redis/go-redis/v9"
 )
@@ -37,18 +39,40 @@ func sensitiveCommand(name string, args []string) bool {
 	switch strings.ToUpper(name) {
 	case "AUTH", "HELLO", "ACL", "MIGRATE":
 		return true
-	case "CONFIG", "SENTINEL":
+	case "CONFIG":
 		return len(args) > 0 && strings.EqualFold(args[0], "SET")
+	case "SENTINEL":
+		if len(args) > 0 && strings.EqualFold(args[0], "SET") {
+			return true
+		}
+		return len(args) > 1 && strings.EqualFold(args[0], "CONFIG") && strings.EqualFold(args[1], "SET")
 	}
 	return false
 }
 
-// Clone shortened strings so a small log entry cannot retain a huge value.
+// Clone shortened strings so a small log entry cannot retain a huge value,
+// cutting cleanly on a UTF-8 rune boundary without collapsing binary strings.
 func limitedText(s string, limit int) string {
 	if len(s) <= limit {
 		return s
 	}
-	return strings.Clone(s[:limit]) + "…"
+	if limit <= 0 {
+		return "…"
+	}
+	cut := limit
+	if !utf8.RuneStart(s[cut]) {
+		minStart := max(0, limit-3)
+		for start := limit - 1; start >= minStart; start-- {
+			if utf8.RuneStart(s[start]) {
+				r, size := utf8.DecodeRuneInString(s[start:])
+				if r != utf8.RuneError && start+size > limit {
+					cut = start
+				}
+				break
+			}
+		}
+	}
+	return strings.Clone(s[:cut]) + "…"
 }
 
 // commandHook records every command run through a Store's client.
@@ -95,7 +119,7 @@ func (h *commandHook) entry(cmd redis.Cmder, dur time.Duration, err error) {
 		case string:
 			value = limitedText(v, 300)
 		case []byte:
-			value = string(v[:min(len(v), 300)])
+			value = limitedText(string(v[:min(len(v), 304)]), 300)
 		default:
 			value = limitedText(fmt.Sprint(v), 300)
 		}
@@ -105,7 +129,7 @@ func (h *commandHook) entry(cmd redis.Cmder, dur time.Duration, err error) {
 	if sensitive {
 		e.Args = []string{"[redacted]"}
 	}
-	if err != nil {
+	if err != nil && !errors.Is(err, redis.Nil) {
 		e.Err = limitedText(err.Error(), 1024)
 		if sensitive {
 			e.Err = "command failed"

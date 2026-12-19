@@ -22,7 +22,9 @@ func (a *App) applicationMenu() *mygo.Menu {
 	return mygo.NewMenu([]*mygo.MenuItem{
 		{Label: "Kivrix", Submenu: items},
 		{Role: mygo.RoleEditMenu},
-		{Role: mygo.RoleViewMenu},
+		{Label: a.tr("mygo.menuView"), Submenu: []*mygo.MenuItem{
+			{Role: mygo.RoleToggleFullScreen},
+		}},
 		{Role: mygo.RoleWindowMenu},
 	})
 }
